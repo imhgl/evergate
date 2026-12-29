@@ -2,6 +2,32 @@
 
 发版描述自动取自本文件：工作流按 `## <tag>` 提取对应段落作为 GitHub Release 正文（T7b 约定）。
 
+## v0.20.0
+
+- 本版本为 `v0.20.0` 正式版（热路径可靠性修复、流式骨架与安全加固、渠道冷启动与模型路由体验升级 → MINOR），发布到 npm `latest` 与 GitHub Latest
+- **桌面交互与升级体验（T223）**：托盘左键增加 500ms 去重避免重复打开两个窗口；Windows 下已有标题匹配的 EverGate 浏览器窗口时优先聚焦；升级安装以 `--autostart` 启动新版本抑制重复弹窗，原管理台页面版本一致后自动刷新
+- **热路径可靠性、配额结算与用量聚合修复（T224）**：
+  - `usage.StartAggregator` 引入 `usage_hourly_migrated_v1` 一次性迁移标记，重启不再清空超过日志保留期的历史 `usage_daily` 聚合数据
+  - 重试预算按真实进入上游尝试的渠道数推进，熔断 open 或无可用 key 跳过的渠道不再误耗预算
+  - `half_open` key 探测名额在 RPM 限流跳过、桥接跳过/失败及请求构造失败分支统一释放，杜绝 key 永久卡死
+  - 五条流式路径在首帧后断流、Messages 早于 `message_stop` EOF 或收到流内错误事件时记录 `upstream_stream_error`、清除会话亲和并排除成功计数
+  - 令牌额度扣减改为原子 clamp 封顶，杜绝单次超额请求零扣减导致的限额绕过
+  - 非流式响应头等待受 `first_token_timeout` 约束，正文读取改用空闲超时（持续传输不误杀，总时长由 `overall_timeout` 兜底）
+- **流式骨架收口、SQLite 性能与安全边界加固（T225）**：
+  - 抽出四协议公共流式透传骨架（`stream_passthrough.go`），补齐 Native Responses / Messages / Gemini 此前缺失的 `UpstreamAttempts` / `UpstreamErrors` Prometheus 指标
+  - `RequestLog` 新增 `protocol`、`bridged`、`attempt_count`、`has_fallback` 列及 `(created_at, total_ms)` 索引，日志统计新行走标量列短路；SQLite 收敛单连接消除写锁抖动；下游鉴权接入进程内短缓存 `TokenCache`（变更与额度扣减即时失效）
+  - 供应商会话头策略收口为声明式规则表，`responses.go` 拆出 `responses_tools.go` 与 `responses_output.go`；远程管理台写接口增加 `Origin` / `Sec-Fetch-Site` 纵深 CSRF 校验；`rewriteUpstreamBody` 无改写零拷贝返回
+- **渠道冷启动提效与多协议配置升级（T226）**：
+  - 新增 `POST /admin/api/channels/models/preview-draft`（不落库、不回显 key），新建渠道粘贴 API key 后即可直接拉取并勾选上游模型
+  - 预设渠道保留 `preset_id` 并解锁名称自定义与默认折叠的高级区（优先级、权重、超时、模型映射）
+  - 多协议供应商新建支持勾选多个协议 profile 共享 key 批量创建独立单协议渠道；渠道行操作新增「复制为另一协议」
+- **模型路由聚合、客户端接入向导与运维排障闭环（T227）**：
+  - 令牌页常驻「客户端接入向导」抽屉（与创建成功弹窗复用），支持代入真实模型与 Gemini SDK/curl 片段及 `gemini` 协议端到端验证
+  - 新增只读 `POST /admin/api/routing/simulate` 路由 Dry-run 模拟；「模型别名」页整合为「模型别名 / 模型降级 / 路由模拟」三 Tab（保留 `/aliases` 可达）
+  - 日志列表支持按 `protocol` 筛选，详情展示协议/桥接徽标、将流中断按失败呈现并支持「查看渠道」直达展开；渠道页新增 URL 状态筛选与搜索，打通概览「异常渠道」KPI 点击下钻；概览 `todayStart` 跨午夜自动刷新
+  - 侧栏更新入口统一打开应用内 `UpdateDialog`，主题切换改为 `DropdownMenu` 三态直选；备份恢复前新增 `master_key` 兼容性校验与跨机迁移预警
+- 开发链路：openapi 0.20.0（新增管理台草稿预览与路由模拟接口，下游 `/v1` 契约无破坏性变更）；公开资产继续只发布 Windows/Linux 安装资产与 `checksums.txt`，macOS 只保留 npm 平台包
+
 ## v0.19.2
 
 - 本版本为 `v0.19.2` 正式版（CommandCode 会话头修复 → PATCH），发布到 npm `latest` 与 GitHub Latest
