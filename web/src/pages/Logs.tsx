@@ -71,6 +71,7 @@ function rangeStartRFC3339(range: Range, startDate: Date | undefined): string | 
 export default function Logs() {
   usePageTitle(t('page.logs.title'))
   const [model, setModel] = useQueryState('model', { ...parseAsString.withDefault(''), ...url })
+  const [protocol, setProtocol] = useQueryState('protocol', { ...parseAsString.withDefault(''), ...url })
   const [status, setStatus] = useQueryState('status', { ...parseAsString.withDefault(''), ...url })
   const [channelId, setChannelId] = useQueryState('channel', { ...parseAsString.withDefault(''), ...url })
   const [tokenId, setTokenId] = useQueryState('token', { ...parseAsString.withDefault(''), ...url })
@@ -97,6 +98,7 @@ export default function Logs() {
 
   const filters = {
     model: model || undefined,
+    protocol: protocol || undefined,
     status: status || undefined,
     channel_id: channelId || undefined,
     token_id: tokenId || undefined,
@@ -107,6 +109,7 @@ export default function Logs() {
   const logs = useLogs({ ...filters, page, page_size: effectivePageSize }, autoRefresh ? AUTO_REFRESH_MS : false)
   // 模型候选跟随其他筛选：只列当前范围内真实出现过的模型，用户不必记得精确模型名
   const modelFacets = useLogModels({
+    protocol: filters.protocol,
     status: filters.status,
     channel_id: filters.channel_id,
     token_id: filters.token_id,
@@ -124,9 +127,10 @@ export default function Logs() {
       setter(v)
       setPage(1)
     }
-  const hasFilters = Boolean(model || status || channelId || tokenId || range || switched)
+  const hasFilters = Boolean(model || protocol || status || channelId || tokenId || range || switched)
   const reset = () => {
     setModel('')
+    setProtocol('')
     setStatus('')
     setChannelId('')
     setTokenId('')
@@ -314,6 +318,20 @@ export default function Logs() {
               onValueChange={resetPage(setModel)}
               aria-label={t('logs.filter.model')}
               options={[{ value: '', label: t('logs.filter.allModels') }, ...modelOptions]}
+            />
+          </Field>
+          <Field label={t('logs.filter.protocol')}>
+            <Select
+              value={protocol}
+              onValueChange={resetPage(setProtocol)}
+              aria-label={t('logs.filter.protocol')}
+              options={[
+                { value: '', label: t('logs.filter.protocolAll') },
+                { value: 'chat', label: t('logs.protocol.chat') },
+                { value: 'responses', label: t('logs.protocol.responses') },
+                { value: 'messages', label: t('logs.protocol.messages') },
+                { value: 'gemini', label: t('logs.protocol.gemini') },
+              ]}
             />
           </Field>
           <Field label={t('logs.filter.status')}>

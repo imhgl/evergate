@@ -126,7 +126,9 @@ func (r *Relay) streamResponsesResponse(c *gin.Context, resp *http.Response, key
 				return outcomeDone
 			}
 			r.opt.Logger.Error("upstream responses stream interrupted", "error", rerr.Error(), "channel", cand.Channel.Name)
-			state.fail("upstream stream interrupted: " + rerr.Error())
+			msg := "upstream stream interrupted: " + rerr.Error()
+			hit.recordStreamError("upstream_stream_error", msg)
+			state.fail(msg)
 			return outcomeDone
 		}
 	}
@@ -149,6 +151,7 @@ func (s *responsesStream) consume(data []byte) {
 				if errObj.Message == "" {
 					errObj.Message = "upstream stream error"
 				}
+				s.hit.recordStreamError("upstream_stream_error", errObj.Message)
 				s.fail(errObj.Message)
 				s.finishRS = true
 				return

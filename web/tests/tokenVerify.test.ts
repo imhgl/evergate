@@ -103,11 +103,16 @@ test('verifyToken surfaces empty model lists and network failures with their own
   }
 })
 
-test('extractModelIds and usageOf accept the OpenAI and Anthropic wire shapes', () => {
+test('extractModelIds and usageOf accept OpenAI, Anthropic, and Gemini wire shapes', () => {
   assert.deepEqual(extractModelIds({ data: [{ id: 'gpt-5' }, { id: 'claude' }, { object: 'model' }] }), ['gpt-5', 'claude'])
-  assert.deepEqual(extractModelIds({ models: [{ name: 'gemini' }] }), [])
+  assert.deepEqual(extractModelIds({ models: [{ name: 'models/gemini-2.5-pro' }, { name: 'gemini' }] }), ['gemini-2.5-pro', 'gemini'])
   assert.deepEqual(usageOf({ usage: { input_tokens: 5, output_tokens: 2 } }), { prompt: 5, completion: 2, total: null })
   assert.deepEqual(usageOf({ usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 } }), { prompt: 5, completion: 2, total: 7 })
+  assert.deepEqual(usageOf({ usageMetadata: { promptTokenCount: 4, candidatesTokenCount: 6, totalTokenCount: 10 } }), {
+    prompt: 4,
+    completion: 6,
+    total: 10,
+  })
   assert.deepEqual(usageOf({}), { prompt: null, completion: null, total: null })
 })
 

@@ -36,6 +36,10 @@
 - [T221 CommandCode 会话头与 Responses 兼容关闭卡](./docs/archive/T221.md)
 - [T222 发布 v0.19.2 关闭卡](./docs/archive/T222.md)
 - [T223 托盘单开、已有窗口聚焦与更新后原页刷新关闭卡](./docs/archive/T223.md)
+- [T224 热路径可靠性、配额结算与用量聚合核心缺陷修复关闭卡](./docs/archive/T224.md)
+- [T225 流式骨架收口、SQLite 性能与安全边界加固关闭卡](./docs/archive/T225.md)
+- [T226 渠道冷启动提效与多协议配置体验升级关闭卡](./docs/archive/T226.md)
+- [T227 模型路由聚合、客户端接入向导与运维排障闭环关闭卡](./docs/archive/T227.md)
 
 ## 复核入口
 

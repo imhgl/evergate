@@ -1,6 +1,7 @@
 import userEvent from '@testing-library/user-event'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MemoryRouter } from 'react-router-dom'
 import { describe, expect, it, vi } from 'vitest'
 import AlertCard from '../../src/components/AlertCard'
 import Channels from '../../src/pages/Channels'
@@ -142,7 +143,9 @@ describe('渠道目录差异徽标（T121 ①）', () => {
     state.channels = { items: [channel] }
     render(
       <QueryClientProvider client={new QueryClient()}>
-        <Channels />
+        <MemoryRouter>
+          <Channels />
+        </MemoryRouter>
       </QueryClientProvider>,
     )
     const badge = screen.getByText('+1 / −1')

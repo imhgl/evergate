@@ -300,8 +300,10 @@ func (r *Relay) dispatchCandidates(
 		budget.Deadline = deadline
 	}
 
+	triedChannels := 0
+
 loop:
-	for ci, cand := range candidates {
+	for _, cand := range candidates {
 		release, allowed := r.opt.Breaker.Acquire(cand.Channel.ID, cand.UpstreamModel)
 		if !allowed {
 			*trace = append(*trace, store.RetryAttempt{
@@ -311,6 +313,7 @@ loop:
 			r.metricAttempt(cand.Channel.ID, cand.UpstreamModel, traceModelBreakerOpen)
 			continue
 		}
+		channelAttempted := false
 		done, stop, result := func() (bool, bool, modelDispatchResult) {
 			defer release()
 			keysByChannel, err := r.enabledKeys()
@@ -323,8 +326,9 @@ loop:
 				return false, false, modelDispatchResult{}
 			}
 			usedKeys := make(map[int64]bool)
+			channelAttempt := triedChannels + 1
 			for ki := 1; ki <= d.RetryBudget.KeysPerChannel; ki++ {
-				if !budget.Allow(ci+1, ki, r.opt.Now()) {
+				if !budget.Allow(channelAttempt, ki, r.opt.Now()) {
 					return false, true, modelDispatchResult{}
 				}
 				preferredKeyID := int64(0)
@@ -333,24 +337,31 @@ loop:
 				}
 				key := r.opt.Pool.AcquirePreferred(cand.Channel.ID, keys, preferredKeyID)
 				if key == nil || usedKeys[key.ID] {
+					if key != nil {
+						r.opt.Pool.CancelProbe(key.ID)
+					}
 					return false, false, modelDispatchResult{}
 				}
 				usedKeys[key.ID] = true
-				// 上游 key 的 RPM 上限：该 key 本轮不参与调度，换下一个 key / 渠道。
+				// 上游 key 的 RPM 上限：该 key 本轮不参与调度，释放可能占用的 half_open 探测名额后换下一个 key。
 				if _, ok := r.opt.KeyLimiter.AllowRPM(key.ID, key.RPMLimit); !ok {
+					r.opt.Pool.CancelProbe(key.ID)
 					continue
 				}
 				attemptBody := bridgeBody
 				if spec != nil {
 					body, skip, failure := r.bridgeAttemptBody(c, spec, cand.Channel, key.ID, model, trace)
 					if failure != nil {
+						r.opt.Pool.CancelProbe(key.ID)
 						return true, false, *failure
 					}
 					if skip {
+						r.opt.Pool.CancelProbe(key.ID)
 						return false, false, modelDispatchResult{}
 					}
 					attemptBody = body
 				}
+				channelAttempted = true
 				out := r.attemptOne(c, cand, key, attemptBody, model, stream, trace, hit, override.Timeouts)
 				if out == outcomeNextBridge && spec != nil {
 					// 原生 Responses 上游拒绝了 input item：同渠道改用 Chat 桥接重试一次。
@@ -367,7 +378,10 @@ loop:
 					c.Set(responsesForceBridgeKey, false)
 				}
 				if out == outcomeDone {
-					return true, false, modelDispatchResult{done: true, status: c.Writer.Status()}
+					return true, false, modelDispatchResult{
+						done: true, status: c.Writer.Status(),
+						errType: hit.streamErrType, errMsg: hit.streamErrMsg,
+					}
 				}
 				if out == outcomeNextChannel {
 					return false, false, modelDispatchResult{}
@@ -375,6 +389,9 @@ loop:
 			}
 			return false, false, modelDispatchResult{}
 		}()
+		if channelAttempted {
+			triedChannels++
+		}
 		if done {
 			return result
 		}

@@ -132,6 +132,8 @@ func (a *API) restoreBackup(c *gin.Context) {
 		fail(c, http.StatusInternalServerError, "restore_failed", "保存上传文件失败")
 		return
 	}
+	// 恢复前只读检查备份中的上游 key 能否被当前 master_key 解密，跨机迁移忘同步 master_key 时立刻预警。
+	masterKeyCompatible, checkedKeys := store.CheckBackupMasterKey(uploaded, a.opt.MasterKey)
 	// StageRestore 成功会把上传文件 rename 走；失败时清掉残留
 	safety, err := store.StageRestore(a.opt.DB, a.opt.DBPath, uploaded)
 	_, statErr := os.Stat(uploaded)
@@ -144,5 +146,11 @@ func (a *API) restoreBackup(c *gin.Context) {
 		fail(c, http.StatusBadRequest, "invalid_backup", err.Error())
 		return
 	}
-	ok(c, gin.H{"restart_required": true, "safety_backup": safety, "name": header.Filename})
+	ok(c, gin.H{
+		"restart_required":      true,
+		"safety_backup":         safety,
+		"name":                  header.Filename,
+		"master_key_compatible": masterKeyCompatible,
+		"checked_keys":          checkedKeys,
+	})
 }

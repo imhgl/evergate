@@ -150,10 +150,12 @@ type RetryAttempt struct {
 // RequestLog 是请求日志（任务书 4.3 request_logs 表，核心调试体验）。
 type RequestLog struct {
 	ID               int64          `gorm:"primaryKey;autoIncrement" json:"id"`
-	CreatedAt        time.Time      `gorm:"index" json:"created_at"`
+	CreatedAt        time.Time      `gorm:"index;index:idx_request_logs_created_total,priority:1" json:"created_at"`
 	TokenID          int64          `gorm:"index" json:"token_id"`
 	TokenName        string         `gorm:"size:100" json:"token_name"`
-	Source           string         `gorm:"size:16;not null;default:''" json:"source,omitempty"` // api / playground
+	Source           string         `gorm:"size:16;not null;default:''" json:"source,omitempty"`         // api / playground / token_verify
+	Protocol         string         `gorm:"size:16;not null;default:'';index" json:"protocol,omitempty"` // chat / responses / messages / gemini
+	Bridged          bool           `gorm:"not null;default:false" json:"bridged,omitempty"`             // Responses 请求走 R→CC 回退
 	ChannelID        int64          `gorm:"index" json:"channel_id"`
 	ChannelName      string         `gorm:"size:100" json:"channel_name"`
 	KeyID            int64          `json:"key_id"`
@@ -165,8 +167,10 @@ type RequestLog struct {
 	ErrorType        string         `gorm:"size:32" json:"error_type"`
 	ErrorMessage     string         `json:"error_message"`
 	RetryTrace       []RetryAttempt `gorm:"serializer:json" json:"retry_trace"`
+	AttemptCount     int            `gorm:"not null;default:0" json:"attempt_count"`
+	HasFallback      bool           `gorm:"not null;default:false" json:"has_fallback"`
 	FirstTokenMS     int64          `json:"first_token_ms"`
-	TotalMS          int64          `json:"total_ms"`
+	TotalMS          int64          `gorm:"index:idx_request_logs_created_total,priority:2" json:"total_ms"`
 	PromptTokens     int64          `json:"prompt_tokens"`
 	CompletionTokens int64          `json:"completion_tokens"`
 	TotalTokens      int64          `json:"total_tokens"`

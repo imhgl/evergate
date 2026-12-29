@@ -210,7 +210,7 @@ func BenchmarkReadAllWithFirstTokenTimeout(b *testing.B) {
 	ctx := context.Background()
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
-		data, err := readAllWithFirstTokenTimeout(bytes.NewReader(body), ctx, func() {}, time.Second)
+		data, err := readAllWithIdleTimeout(bytes.NewReader(body), ctx, func() {}, time.Second)
 		if err != nil || len(data) != len(body) {
 			b.Fatalf("read = %d, %v", len(data), err)
 		}

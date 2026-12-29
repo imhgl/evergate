@@ -255,3 +255,48 @@ func TestBuildReportFiltersModelsAndMultiDay(t *testing.T) {
 		t.Fatalf("token filter = %#v %#v", byToken.Totals, byToken.TopTokens)
 	}
 }
+
+func TestStartAggregatorPreservesHistoricalUsageAfterMigration(t *testing.T) {
+	db := setupDB(t)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	oldHour := time.Now().UTC().AddDate(0, 0, -45).Truncate(time.Hour)
+	nowHour := time.Now().UTC().Truncate(time.Hour)
+
+	// 首次启动：触发一次全量迁移并落盘迁移标记。
+	if err := db.Create(&store.RequestLog{CreatedAt: oldHour.Add(10 * time.Minute), ChannelID: 1, Model: "m", TokenID: 1, StatusCode: 200, PromptTokens: 12, CompletionTokens: 8}).Error; err != nil {
+		t.Fatal(err)
+	}
+	stop := StartAggregator(db, logger, time.Hour)
+	stop()
+
+	// 模拟日志保留清理器删掉 45 天前的 request_logs，同时新增一条当前小时日志与一条流中断日志。
+	if err := db.Where("created_at < ?", nowHour).Delete(&store.RequestLog{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&store.RequestLog{CreatedAt: nowHour.Add(time.Minute), ChannelID: 1, Model: "m", TokenID: 1, StatusCode: 200, PromptTokens: 5, CompletionTokens: 5}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&store.RequestLog{CreatedAt: nowHour.Add(2 * time.Minute), ChannelID: 1, Model: "m", TokenID: 1, StatusCode: 200, ErrorType: "upstream_stream_error"}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// 二次启动：不得清空历史 usage_daily，仅重算最近窗口。
+	stop2 := StartAggregator(db, logger, time.Hour)
+	stop2()
+
+	var oldRow store.UsageDaily
+	if err := db.Where("date = ?", oldHour).First(&oldRow).Error; err != nil {
+		t.Fatalf("historical usage_daily row lost across restart: %v", err)
+	}
+	if oldRow.Requests != 1 || oldRow.TokensIn != 12 || oldRow.TokensOut != 8 {
+		t.Fatalf("historical row mutated: %#v", oldRow)
+	}
+
+	var recentRow store.UsageDaily
+	if err := db.Where("date = ?", nowHour).First(&recentRow).Error; err != nil {
+		t.Fatalf("recent usage_daily row missing: %v", err)
+	}
+	if recentRow.Requests != 2 || recentRow.Success != 1 || recentRow.NoUsageRequests != 0 {
+		t.Fatalf("stream interrupted 200 must not count as success: %#v", recentRow)
+	}
+}

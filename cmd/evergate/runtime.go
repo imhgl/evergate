@@ -160,20 +160,22 @@ func assemble(b *bootstrapped) (*runtime, error) {
 	selfupdate.CleanupBackups(updater.Executable(), 1)
 	// 自更新进程退出后没人删临时安装包，启动时清理超过一天的残留（留宽限避免删掉仍在运行的安装器）
 	selfupdate.CleanupTempArtifacts(24 * time.Hour)
+	tokenCache := relay.NewTokenCache(2*time.Second, nowFn)
 	relayHandler := relay.New(relay.Options{
-		DB:        db,
-		Router:    routerInst,
-		Pool:      poolMgr,
-		MasterKey: cfg.Security.MasterKey,
-		Defaults:  runtimeDefaults,
-		Logger:    logger,
-		Now:       nowFn,
-		LogWriter: logWriter,
-		Settings:  settingsMgr,
-		Metrics:   metricsReg,
-		Tracer:    b.tracer,
-		Proxy:     proxyRegistry,
-		Breaker:   breakerMgr,
+		DB:         db,
+		Router:     routerInst,
+		Pool:       poolMgr,
+		MasterKey:  cfg.Security.MasterKey,
+		Defaults:   runtimeDefaults,
+		Logger:     logger,
+		Now:        nowFn,
+		LogWriter:  logWriter,
+		Settings:   settingsMgr,
+		Metrics:    metricsReg,
+		Tracer:     b.tracer,
+		Proxy:      proxyRegistry,
+		Breaker:    breakerMgr,
+		TokenCache: tokenCache,
 		OnAlert: func(event, summary string, details map[string]any) {
 			alertMgr.Notify(event, summary, details)
 		},
@@ -212,7 +214,7 @@ func assemble(b *bootstrapped) (*runtime, error) {
 		SetupRoutes: func(r gin.IRouter) {
 			// 下游令牌限流：RPM 与并发上限只在单进程内存计数（0 = 不限）。
 			tokenLimiter := ratelimit.New(nowFn)
-			auth := relay.TokenAuth(db, logWriter, func() bool { return settingsMgr.Snapshot().LogUnknownTokens })
+			auth := relay.NewTokenAuth(db, logWriter, func() bool { return settingsMgr.Snapshot().LogUnknownTokens }, tokenCache)
 			limits := relay.TokenLimits(tokenLimiter, logWriter)
 			r.POST("/v1/chat/completions", auth, limits, relayHandler.HandleChatCompletions)
 			r.POST("/v1/responses", auth, limits, relayHandler.HandleResponses)

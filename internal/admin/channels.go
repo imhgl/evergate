@@ -18,6 +18,7 @@ import (
 
 	"evergate/internal/config"
 	"evergate/internal/health"
+	"evergate/internal/provider"
 	"evergate/internal/router"
 	"evergate/internal/store"
 )
@@ -660,15 +661,167 @@ func (a *API) previewChannelModels(c *gin.Context) {
 		return
 	}
 
+	items := buildModelPreviewItems(result.Models, ch.ModelMapping)
+	ok(c, gin.H{
+		"items": items, "protocol": result.Protocol,
+		"pages": result.Pages, "truncated": result.Truncated,
+	})
+}
+
+type draftModelPreviewReq struct {
+	Protocol         string            `json:"protocol"`
+	BaseURL          string            `json:"base_url" binding:"required,url"`
+	MessagesPath     string            `json:"messages_path"`
+	ResponsesBaseURL string            `json:"responses_base_url"`
+	MessagesBaseURL  string            `json:"messages_base_url"`
+	APIKey           string            `json:"api_key"`
+	KeysText         string            `json:"keys_text"`
+	ModelMapping     map[string]string `json:"model_mapping"`
+}
+
+// previewDraftChannelModels 使用新建渠道表单里的草稿配置与临时 key 拉取上游模型目录：
+// 不落库、不记录 key 明文、不在任何错误中回显 key。
+func (a *API) previewDraftChannelModels(c *gin.Context) {
+	var req draftModelPreviewReq
+	if err := c.ShouldBindJSON(&req); err != nil {
+		fail(c, http.StatusBadRequest, "invalid_param", "参数错误："+err.Error())
+		return
+	}
+	protocol := strings.TrimSpace(req.Protocol)
+	if protocol == "" {
+		protocol = store.ProtocolChat
+	}
+	if !store.ValidProtocol(protocol) {
+		fail(c, http.StatusBadRequest, "invalid_param", "protocol 必须是 chat / responses / anthropic / gemini 之一")
+		return
+	}
+	baseURL := strings.TrimSpace(strings.TrimSuffix(req.BaseURL, "/"))
+	parsed, err := url.Parse(baseURL)
+	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		fail(c, http.StatusBadRequest, "invalid_param", "base_url 必须是 http(s) 地址")
+		return
+	}
+	messagesPath := strings.TrimSpace(req.MessagesPath)
+	if messagesPath != "" && (!strings.HasPrefix(messagesPath, "/") || strings.ContainsAny(messagesPath, "?#") || len(messagesPath) > 128) {
+		fail(c, http.StatusBadRequest, "invalid_param", "messages_path 必须以 / 开头、不含 ? 或 #、不超过 128 字符")
+		return
+	}
+	responsesBase, err := normalizeProtocolBaseURL(req.ResponsesBaseURL)
+	if err != nil {
+		fail(c, http.StatusBadRequest, "invalid_param", err.Error())
+		return
+	}
+	messagesBase, err := normalizeProtocolBaseURL(req.MessagesBaseURL)
+	if err != nil {
+		fail(c, http.StatusBadRequest, "invalid_param", err.Error())
+		return
+	}
+
+	keys := extractDraftPreviewKeys(req.APIKey, req.KeysText)
+	if len(keys) == 0 {
+		fail(c, http.StatusBadRequest, "channel_no_enabled_key", "请先填写至少一把 API key 再拉取模型目录")
+		return
+	}
+
+	ch := &store.Channel{
+		Protocol:          protocol,
+		BaseURL:           baseURL,
+		MessagesPath:      messagesPath,
+		ResponsesBaseURL:  responsesBase,
+		MessagesBaseURL:   messagesBase,
+		SupportsResponses: protocol == store.ProtocolResponses,
+		SupportsAnthropic: protocol == store.ProtocolAnthropic,
+		SupportsGemini:    protocol == store.ProtocolGemini,
+		ModelMapping:      req.ModelMapping,
+	}
+
+	timeout := 10 * time.Second
+	if a.opt.Settings != nil {
+		timeout = time.Duration(a.opt.Settings.Snapshot().HealthProbeTimeoutMS) * time.Millisecond
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), timeout)
+	defer cancel()
+
+	var result provider.ModelListResult
+	var lastErr error
+	rejectedCount := 0
+	for _, key := range keys {
+		res, ferr := provider.ListModels(ctx, a.opt.ModelListClient, ch, key)
+		if ferr == nil {
+			result = res
+			lastErr = nil
+			break
+		}
+		lastErr = ferr
+		if provider.IsKeyRejection(ferr) {
+			rejectedCount++
+			continue
+		}
+		break
+	}
+	if lastErr != nil {
+		sanitized := redactDraftKeys(lastErr.Error(), keys)
+		switch {
+		case errors.Is(lastErr, context.DeadlineExceeded):
+			fail(c, http.StatusGatewayTimeout, "models_fetch_timeout", "拉取模型目录超时")
+		case errors.Is(lastErr, context.Canceled):
+			fail(c, http.StatusRequestTimeout, "models_fetch_cancelled", "拉取模型目录已取消")
+		default:
+			if rejectedCount == len(keys) && len(keys) > 1 {
+				sanitized = fmt.Sprintf("全部 %d 把 key 均被上游拒绝：%s", len(keys), sanitized)
+			}
+			fail(c, http.StatusBadGateway, "models_fetch_failed", "拉取模型目录失败："+sanitized)
+		}
+		return
+	}
+
+	items := buildModelPreviewItems(result.Models, ch.ModelMapping)
+	ok(c, gin.H{
+		"items": items, "protocol": result.Protocol,
+		"pages": result.Pages, "truncated": result.Truncated,
+	})
+}
+
+func extractDraftPreviewKeys(single, lines string) []string {
+	raw := lines
+	if strings.TrimSpace(single) != "" {
+		raw = single + "\n" + lines
+	}
+	seen := make(map[string]bool)
+	out := make([]string, 0, 5)
+	for _, line := range strings.Split(raw, "\n") {
+		k := strings.TrimSpace(line)
+		if k == "" || len(k) > maxKeyChars || seen[k] {
+			continue
+		}
+		seen[k] = true
+		out = append(out, k)
+		if len(out) >= 5 {
+			break
+		}
+	}
+	return out
+}
+
+func redactDraftKeys(msg string, keys []string) string {
+	for _, key := range keys {
+		if key != "" {
+			msg = strings.ReplaceAll(msg, key, "***")
+		}
+	}
+	return msg
+}
+
+func buildModelPreviewItems(models []string, mapping map[string]string) []modelPreviewItem {
 	aliasesByUpstream := make(map[string][]string)
-	for publicModel, upstreamModel := range ch.ModelMapping {
+	for publicModel, upstreamModel := range mapping {
 		if publicModel == "" || upstreamModel == "" {
 			continue
 		}
 		aliasesByUpstream[upstreamModel] = append(aliasesByUpstream[upstreamModel], publicModel)
 	}
-	items := make([]modelPreviewItem, 0, len(result.Models))
-	for _, upstreamModel := range result.Models {
+	items := make([]modelPreviewItem, 0, len(models))
+	for _, upstreamModel := range models {
 		aliases := aliasesByUpstream[upstreamModel]
 		if len(aliases) == 0 {
 			items = append(items, modelPreviewItem{PublicModel: upstreamModel, UpstreamModel: upstreamModel})
@@ -685,10 +838,7 @@ func (a *API) previewChannelModels(c *gin.Context) {
 		}
 		return items[i].UpstreamModel < items[j].UpstreamModel
 	})
-	ok(c, gin.H{
-		"items": items, "protocol": result.Protocol,
-		"pages": result.Pages, "truncated": result.Truncated,
-	})
+	return items
 }
 
 // modelCatalog 为令牌模型选择器提供「启用别名 + 启用渠道 Models 并集」，顺序与下游 /v1/models 一致：

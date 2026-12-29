@@ -66,7 +66,9 @@ func rewriteUpstreamBody(body []byte, upstreamModel string, injectUsage bool) ([
 	}
 	patches := make([]jsonPatch, 0, 2)
 	if span, ok := members["model"]; ok {
-		patches = append(patches, jsonPatch{start: span.start, end: span.end, data: encodedModel})
+		if !bytes.Equal(body[span.start:span.end], encodedModel) {
+			patches = append(patches, jsonPatch{start: span.start, end: span.end, data: encodedModel})
+		}
 	} else {
 		patches = append(patches, jsonPatch{start: closeOffset, end: closeOffset, data: appendFieldPrefix(members, "model", encodedModel)})
 	}
@@ -76,7 +78,9 @@ func rewriteUpstreamBody(body []byte, upstreamModel string, injectUsage bool) ([
 			if err != nil {
 				return nil, err
 			}
-			patches = append(patches, jsonPatch{start: span.start, end: span.end, data: options})
+			if !bytes.Equal(body[span.start:span.end], options) {
+				patches = append(patches, jsonPatch{start: span.start, end: span.end, data: options})
+			}
 		} else {
 			patches = append(patches, jsonPatch{
 				start: closeOffset,
@@ -84,6 +88,10 @@ func rewriteUpstreamBody(body []byte, upstreamModel string, injectUsage bool) ([
 				data:  appendFieldPrefix(members, "stream_options", []byte(`{"include_usage":true}`)),
 			})
 		}
+	}
+	// 无模型改写且无需注入 stream_options 时直接零拷贝返回原请求体，避免大负载重复分配内存。
+	if len(patches) == 0 {
+		return body, nil
 	}
 	sort.Slice(patches, func(i, j int) bool { return patches[i].start < patches[j].start })
 	return applyJSONPatches(body, patches), nil

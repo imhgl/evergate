@@ -1,6 +1,8 @@
 import type { VerifyProtocol } from './clipboard'
 import type { MessageKey } from './i18n'
 
+const protocolRoot = (baseURL: string) => baseURL.replace(/\/v1\/?$/, '')
+
 /**
  * 「验证此令牌」：用刚创建的下游令牌走真实下游入口打一次最小请求——
  * 先按客户端协议取该令牌可见的模型目录，再发一条非流式请求；不签发管理员会话、不绕过令牌治理。
@@ -20,31 +22,52 @@ const PROMPT = 'Reply with exactly: pong'
 const SOURCE_HEADER = 'X-EverGate-Source'
 
 function authHeaders(protocol: VerifyProtocol, apiKey: string): Record<string, string> {
-  return protocol === 'anthropic' ? { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' } : { Authorization: `Bearer ${apiKey}` }
+  if (protocol === 'anthropic') return { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' }
+  if (protocol === 'gemini') return { 'x-goog-api-key': apiKey }
+  return { Authorization: `Bearer ${apiKey}` }
 }
 
-function pathOf(protocol: VerifyProtocol): string {
-  if (protocol === 'responses') return '/responses'
-  if (protocol === 'anthropic') return '/messages'
-  return '/chat/completions'
+function modelsURLOf(protocol: VerifyProtocol, baseURL: string): string {
+  if (protocol === 'gemini') return `${protocolRoot(baseURL)}/v1beta/models`
+  return `${baseURL}/models`
+}
+
+function inferenceURLOf(protocol: VerifyProtocol, baseURL: string, model: string): string {
+  if (protocol === 'responses') return `${baseURL}/responses`
+  if (protocol === 'anthropic') return `${baseURL}/messages`
+  if (protocol === 'gemini') return `${protocolRoot(baseURL)}/v1beta/models/${encodeURIComponent(model)}:generateContent`
+  return `${baseURL}/chat/completions`
 }
 
 function bodyOf(protocol: VerifyProtocol, model: string): Record<string, unknown> {
   // 不带 max_tokens：部分推理模型拒收该参数，验证请求的回复只有一个词，成本可忽略
   if (protocol === 'responses') return { model, input: PROMPT, stream: false, store: false }
   if (protocol === 'anthropic') return { model, max_tokens: 16, messages: [{ role: 'user', content: PROMPT }] }
+  if (protocol === 'gemini') return { contents: [{ role: 'user', parts: [{ text: PROMPT }] }] }
   return { model, messages: [{ role: 'user', content: PROMPT }] }
 }
 
-/** OpenAI 与 Anthropic 的模型目录都是 data[].id（Gemini 目录不在验证范围内）。 */
+/** 兼容 OpenAI / Anthropic 的 data[].id 与 Gemini 的 models[].name（去掉 models/ 前缀）。 */
 export function extractModelIds(json: unknown): string[] {
   const data = (json as { data?: unknown })?.data
-  if (!Array.isArray(data)) return []
-  return data.map((item) => (item as { id?: unknown } | null)?.id).filter((id): id is string => typeof id === 'string' && id.length > 0)
+  if (Array.isArray(data)) {
+    return data.map((item) => (item as { id?: unknown } | null)?.id).filter((id): id is string => typeof id === 'string' && id.length > 0)
+  }
+  const models = (json as { models?: unknown })?.models
+  if (Array.isArray(models)) {
+    return models
+      .map((item) => {
+        const name = (item as { name?: unknown } | null)?.name
+        return typeof name === 'string' ? name.replace(/^models\//, '') : ''
+      })
+      .filter((id) => id.length > 0)
+  }
+  return []
 }
 
 export function usageOf(json: unknown): VerifyUsage {
-  const usage = (json as { usage?: Record<string, unknown> })?.usage ?? {}
+  const raw = json as { usage?: Record<string, unknown>; usageMetadata?: Record<string, unknown> }
+  const usage = raw?.usage ?? raw?.usageMetadata ?? {}
   const pick = (...keys: string[]): number | null => {
     for (const key of keys) {
       const value = usage[key]
@@ -53,9 +76,9 @@ export function usageOf(json: unknown): VerifyUsage {
     return null
   }
   return {
-    prompt: pick('input_tokens', 'prompt_tokens'),
-    completion: pick('output_tokens', 'completion_tokens'),
-    total: pick('total_tokens'),
+    prompt: pick('input_tokens', 'prompt_tokens', 'promptTokenCount'),
+    completion: pick('output_tokens', 'completion_tokens', 'candidatesTokenCount'),
+    total: pick('total_tokens', 'totalTokenCount'),
   }
 }
 
@@ -101,7 +124,7 @@ export async function verifyToken(protocol: VerifyProtocol, apiKey: string, base
 
   let model: string
   try {
-    const resp = await fetch(`${baseURL}/models`, { headers })
+    const resp = await fetch(modelsURLOf(protocol, baseURL), { headers })
     const text = await resp.text()
     if (!resp.ok) {
       const err = errorFromText(text, resp.status)
@@ -117,7 +140,7 @@ export async function verifyToken(protocol: VerifyProtocol, apiKey: string, base
   }
 
   try {
-    const resp = await fetch(`${baseURL}${pathOf(protocol)}`, {
+    const resp = await fetch(inferenceURLOf(protocol, baseURL, model), {
       method: 'POST',
       headers: { ...headers, 'Content-Type': 'application/json', [SOURCE_HEADER]: 'token_verify' },
       body: JSON.stringify(bodyOf(protocol, model)),

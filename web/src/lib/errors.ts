@@ -37,6 +37,7 @@ const codeKeys: Record<string, MessageKey> = {
   conflict: 'error.conflict',
   create_failed: 'error.create_failed',
   credentials_required: 'error.credentials_required',
+  csrf_rejected: 'error.csrf_rejected',
   delete_failed: 'error.delete_failed',
   reorder_failed: 'error.reorder_failed',
   end_before_start: 'error.end_before_start',

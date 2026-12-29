@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -25,101 +24,51 @@ type sseEvent struct {
 }
 
 func (r *Relay) streamNativeResponsesResponse(c *gin.Context, resp *http.Response, key *store.ChannelKey, cand router.Candidate, firstToken time.Duration, cancel context.CancelFunc, trace *[]store.RetryAttempt, hit *hitRecord, attemptStart time.Time) attemptOutcome {
-	appendTrace := func(status int, errType, errMsg string) {
-		*trace = append(*trace, store.RetryAttempt{
-			ChannelID: cand.Channel.ID, ChannelName: cand.Channel.Name, KeyID: key.ID,
-			Attempt: len(*trace) + 1, StatusCode: status, ErrorType: errType, ErrorMessage: errMsg,
-			ElapsedMS: r.opt.Now().Sub(attemptStart).Milliseconds(),
-		})
-	}
-
-	br := newSSELineReader(resp.Body)
-	var timeout atomic.Bool
-	timer := time.AfterFunc(firstToken, func() { timeout.Store(true); cancel() })
-	var first sseEvent
-	var err error
-	preamble := 0
-	for {
-		event, readErr := readSSEEvent(br)
-		preamble += len(event.raw)
-		if readErr == nil && preamble > maxSSEPreambleBytes {
-			readErr = errSSEPreambleTooLarge
-		}
-		first.raw = append(first.raw, event.raw...)
-		if readErr != nil {
-			err = readErr
-			break
-		}
-		if strings.TrimSpace(string(event.data)) != "" {
-			first.name, first.data = event.name, event.data
-			break
-		}
-	}
-	timer.Stop()
-	if err != nil {
-		if timeout.Load() {
-			err = retry.ErrFirstTokenTimeout
-		}
-		cls := retry.Classify(retry.Result{Err: err})
-		r.reportAttemptFailure(cand, key.ID, cls, err.Error())
-		appendTrace(0, string(cls.Kind), err.Error())
-		return outcomeNextChannel
-	}
-	if cls, isErr := parseResponsesSSEErrorEvent(first); isErr {
-		appendTrace(0, string(cls.Kind), "upstream Responses stream error event")
-		switch cls.Kind {
-		case retry.KindRateLimited, retry.KindAuth:
-			r.reportAttemptFailure(cand, key.ID, cls, "upstream Responses stream error event")
-			return outcomeNextKey
-		default:
-			r.reportAttemptFailure(cand, key.ID, cls, "upstream Responses stream error event")
-			return outcomeNextChannel
-		}
-	}
-
-	r.reportAttemptSuccess(cand, key.ID)
-	appendTrace(http.StatusOK, "", "")
-	r.recordHit(c, hit, cand.Channel, key, cand.UpstreamModel, r.opt.Now().Sub(attemptStart))
-	parseResponsesEventUsage(first.data, hit)
-
-	w := newSSEWriter(c.Writer)
-	w.header()
-	w.writeFlush(first.raw)
-	stopKeepalive := w.startKeepalive()
-	defer stopKeepalive()
-
-	for {
-		event, rerr := readSSEEvent(br)
-		if len(event.raw) > 0 {
-			parseResponsesEventUsage(event.data, hit)
-			if cls, isErr := parseResponsesSSEErrorEvent(event); isErr {
-				r.opt.Logger.Error("upstream responses stream error event",
-					"kind", string(cls.Kind),
-					"channel", cand.Channel.Name,
-				)
+	return r.runStreamPassthrough(c, resp, key, cand, firstToken, cancel, trace, hit, attemptStart, streamPassthroughSpec{
+		label:           "Responses",
+		traceStatusOnOK: http.StatusOK,
+		readFirst: func(br *sseLineReader) (streamFrame, error) {
+			var first sseEvent
+			preamble := 0
+			for {
+				event, readErr := readSSEEvent(br)
+				preamble += len(event.raw)
+				if readErr == nil && preamble > maxSSEPreambleBytes {
+					readErr = errSSEPreambleTooLarge
+				}
+				first.raw = append(first.raw, event.raw...)
+				if readErr != nil {
+					return streamFrame{raw: first.raw, ev: first}, readErr
+				}
+				if strings.TrimSpace(string(event.data)) != "" {
+					first.name, first.data = event.name, event.data
+					return streamFrame{raw: first.raw, ev: first}, nil
+				}
 			}
-			w.writeFlush(event.raw)
-		}
-		if rerr != nil {
-			if errors.Is(rerr, io.EOF) {
-				return outcomeDone
-			}
-			r.opt.Logger.Error("upstream native responses stream interrupted",
-				"error", rerr.Error(),
-				"channel", cand.Channel.Name,
-			)
+		},
+		readNext: func(br *sseLineReader) (streamFrame, error) {
+			ev, err := readSSEEvent(br)
+			return streamFrame{raw: ev.raw, ev: ev}, err
+		},
+		classifyError: func(frame streamFrame) (retry.Classification, bool) {
+			return parseResponsesSSEErrorEvent(frame.ev)
+		},
+		newWriter: newSSEWriter,
+		onFrameUsage: func(frame streamFrame, hit *hitRecord) {
+			parseResponsesEventUsage(frame.ev.data, hit)
+		},
+		writeInterruptError: func(w *sseWriter, msg string) {
 			payload, _ := json.Marshal(map[string]any{
 				"type": "response.failed",
 				"response": map[string]any{
 					"error": map[string]any{
-						"code": "upstream_stream_error", "message": "upstream stream interrupted: " + rerr.Error(),
+						"code": "upstream_stream_error", "message": msg,
 					},
 				},
 			})
 			w.writeFlush([]byte("event: response.failed\ndata: " + string(payload) + "\n\n"))
-			return outcomeDone
-		}
-	}
+		},
+	})
 }
 
 // readSSEEvent 读到下一个空行为止；单个事件累计超过 maxSSEEventBytes 直接报错，

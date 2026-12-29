@@ -56,13 +56,15 @@ export function modelListSnippets(baseURL: string): string {
 }
 
 /** 令牌创建弹窗可选的客户端；片段字段与 README「接入客户端」同义，仓库内不出现第二份文案副本。 */
-export type ClientPreset = 'env' | 'openai-python' | 'openai-node' | 'codex' | 'claude-code' | 'cursor' | 'cline' | 'opencode' | 'curl'
+export type ClientPreset =
+  'env' | 'openai-python' | 'openai-node' | 'codex' | 'claude-code' | 'gemini' | 'cursor' | 'cline' | 'opencode' | 'curl'
 
 export const CLIENT_PRESETS: readonly { id: ClientPreset; labelKey: MessageKey }[] = [
   { id: 'openai-python', labelKey: 'tokens.client.openai-python' },
   { id: 'openai-node', labelKey: 'tokens.client.openai-node' },
   { id: 'codex', labelKey: 'tokens.client.codex' },
   { id: 'claude-code', labelKey: 'tokens.client.claude-code' },
+  { id: 'gemini', labelKey: 'tokens.client.gemini' },
   { id: 'cursor', labelKey: 'tokens.client.cursor' },
   { id: 'cline', labelKey: 'tokens.client.cline' },
   { id: 'opencode', labelKey: 'tokens.client.opencode' },
@@ -76,11 +78,12 @@ export const DEFAULT_CLIENT_PRESET: ClientPreset = 'openai-python'
 export const MODEL_PLACEHOLDER = '<model>'
 
 /** 「验证此令牌」按客户端接入协议走真实下游入口；env / curl 按最通用的 Chat Completions 验证。 */
-export type VerifyProtocol = 'chat' | 'responses' | 'anthropic'
+export type VerifyProtocol = 'chat' | 'responses' | 'anthropic' | 'gemini'
 
 export function verifyProtocolOf(client: ClientPreset): VerifyProtocol {
   if (client === 'codex') return 'responses'
   if (client === 'claude-code') return 'anthropic'
+  if (client === 'gemini') return 'gemini'
   return 'chat'
 }
 
@@ -89,10 +92,10 @@ export function protocolRoot(baseURL: string): string {
   return baseURL.replace(/\/v1\/?$/, '')
 }
 
-/** 按客户端生成可直接粘贴的完整配置；key 与 <model> 已代入。 */
-export function clientConfigSnippet(client: ClientPreset, key: string, baseURL: string): string {
+/** 按客户端生成可直接粘贴的完整配置；key 与所选模型名（默认 <model>）已代入。 */
+export function clientConfigSnippet(client: ClientPreset, key: string, baseURL: string, modelName = MODEL_PLACEHOLDER): string {
   const root = protocolRoot(baseURL)
-  const model = MODEL_PLACEHOLDER
+  const model = modelName.trim() || MODEL_PLACEHOLDER
   switch (client) {
     case 'env':
       return clientEnvSnippet(key, baseURL)
@@ -127,6 +130,16 @@ export function clientConfigSnippet(client: ClientPreset, key: string, baseURL: 
       ].join('\n')
     case 'claude-code':
       return [`export ANTHROPIC_BASE_URL="${root}"`, `export ANTHROPIC_AUTH_TOKEN="${key}"`, `export ANTHROPIC_MODEL="${model}"`].join('\n')
+    case 'gemini':
+      return [
+        `export GOOGLE_GEMINI_BASE_URL="${root}"`,
+        `export GEMINI_API_KEY="${key}"`,
+        '',
+        '# curl',
+        `curl "${root}/v1beta/models/${model}:generateContent" \\`,
+        `  -H "x-goog-api-key: ${key}" -H "Content-Type: application/json" \\`,
+        `  -d '{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}'`,
+      ].join('\n')
     case 'cursor':
       return [
         '// ~/.cursor/config.json',

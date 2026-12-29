@@ -132,6 +132,38 @@ export interface ModelAliasBindingTest {
   error?: string
 }
 
+export interface SimulatedCandidate {
+  channel_id: number
+  channel_name: string
+  protocol: string
+  upstream_model: string
+  bridged: boolean
+  priority: number
+  weight: number
+  breaker_state: string
+  available_keys: number
+  total_keys: number
+  routable: boolean
+}
+
+export interface SimulatedStep {
+  model: string
+  reason: 'primary' | 'budget_threshold' | 'channel_exhausted' | string
+  source: 'alias' | 'channel' | 'none' | string
+  allowed: boolean
+  candidates: SimulatedCandidate[]
+}
+
+export interface RoutingSimulation {
+  protocol: string
+  model: string
+  token_name?: string
+  blocked_reason?: string
+  will_route: boolean
+  primary_target?: string
+  steps: SimulatedStep[]
+}
+
 export interface ChannelTimeouts {
   connect_sec?: number | null
   first_token_sec?: number | null
@@ -297,6 +329,8 @@ export interface RequestLog {
   token_id: number
   token_name: string
   source?: string
+  protocol?: string
+  bridged?: boolean
   channel_id: number
   channel_name: string
   key_id: number
@@ -308,6 +342,8 @@ export interface RequestLog {
   error_type: string
   error_message: string
   retry_trace: RetryAttempt[] | null
+  attempt_count?: number
+  has_fallback?: boolean
   first_token_ms: number
   total_ms: number
   prompt_tokens: number

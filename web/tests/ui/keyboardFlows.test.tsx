@@ -68,7 +68,8 @@ vi.mock('../../src/api/hooks', () => ({
     isError: false,
     error: null,
   }),
-  usePreviewChannelModels: () => ({ mutate: vi.fn(), isPending: false, isError: false, error: null }),
+  usePreviewChannelModels: () => ({ mutate: vi.fn(), reset: vi.fn(), isPending: false, isError: false, error: null }),
+  usePreviewDraftChannelModels: () => ({ mutate: vi.fn(), reset: vi.fn(), isPending: false, isError: false, error: null }),
   useProxySettings: () => ({
     data: { enabled: false, scheme: 'http', host: '', port: 0, username: '', has_password: false, bypass: '' },
     isPending: false,

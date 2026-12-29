@@ -21,6 +21,7 @@ export default function BackupCard() {
   const [restoreTarget, setRestoreTarget] = useState<{ file: File } | null>(null)
   const [error, setError] = useState('')
   const [staged, setStaged] = useState('')
+  const [masterKeyCheck, setMasterKeyCheck] = useState<'ok' | 'mismatch' | null>(null)
 
   const onCreate = () =>
     create.mutate(undefined, {
@@ -43,8 +44,15 @@ export default function BackupCard() {
   const confirmRestore = () => {
     if (!restoreTarget) return
     restore.mutate(restoreTarget.file, {
-      onSuccess: () => {
+      onSuccess: (resp) => {
         setStaged(restoreTarget.file.name)
+        if (resp.master_key_compatible === false) {
+          setMasterKeyCheck('mismatch')
+        } else if (resp.checked_keys && resp.checked_keys > 0) {
+          setMasterKeyCheck('ok')
+        } else {
+          setMasterKeyCheck(null)
+        }
         setRestoreTarget(null)
       },
       onError: (err) => setError(errorMessage(err)),
@@ -127,6 +135,16 @@ export default function BackupCard() {
       {(pending || staged) && (
         <Alert tone="warning" className="mb-4">
           {staged ? tf('backups.staged', { name: staged }) : t('backups.pendingRestart')}
+        </Alert>
+      )}
+      {masterKeyCheck === 'mismatch' && (
+        <Alert tone="danger" className="mb-4">
+          {t('backups.masterKeyMismatch')}
+        </Alert>
+      )}
+      {masterKeyCheck === 'ok' && (
+        <Alert tone="info" className="mb-4">
+          {t('backups.masterKeyChecked')}
         </Alert>
       )}
       <ErrorText>{error}</ErrorText>

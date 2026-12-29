@@ -10,6 +10,7 @@ func (r *Relay) InvalidateConfig() {
 	r.keysByChannel, r.keysRead = nil, false
 	r.aliases = aliasSnapshot{}
 	r.cfgMu.Unlock()
+	r.opt.TokenCache.Invalidate()
 }
 
 // enabledChannels 返回启用渠道快照：热路径只读内存，首次访问或失效后回源一次。

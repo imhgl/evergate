@@ -4,6 +4,7 @@ package admin
 
 import (
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -17,13 +18,40 @@ import (
 
 func (a *API) accessMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if a.opt.AllowRemote || isLoopback(c.ClientIP()) {
-			c.Next()
+		if !a.opt.AllowRemote && !isLoopback(c.ClientIP()) {
+			fail(c, http.StatusForbidden, "admin_local_only", "管理 API 仅允许本机访问；远程管理请显式关闭 admin_loopback_only")
+			c.Abort()
 			return
 		}
-		fail(c, http.StatusForbidden, "admin_local_only", "管理 API 仅允许本机访问；远程管理请显式关闭 admin_loopback_only")
-		c.Abort()
+		if !sameOriginAllowed(c) {
+			fail(c, http.StatusForbidden, "csrf_rejected", "拒绝跨站请求")
+			c.Abort()
+			return
+		}
+		c.Next()
 	}
+}
+
+// sameOriginAllowed 对浏览器发起的非幂等写操作做 Origin / Sec-Fetch-Site 纵深校验，
+// 配合 SameSite=Strict Cookie 防止远程管理台在同域/跨站环境下遭受 CSRF。
+func sameOriginAllowed(c *gin.Context) bool {
+	switch c.Request.Method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return true
+	}
+	if sfs := strings.TrimSpace(c.GetHeader("Sec-Fetch-Site")); sfs != "" &&
+		!strings.EqualFold(sfs, "same-origin") && !strings.EqualFold(sfs, "none") {
+		return false
+	}
+	origin := strings.TrimSpace(c.GetHeader("Origin"))
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	return strings.EqualFold(u.Host, strings.TrimSpace(c.Request.Host))
 }
 
 func (a *API) login(c *gin.Context) {

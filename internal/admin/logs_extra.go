@@ -47,13 +47,21 @@ func applyLogFilters(c *gin.Context, q *gorm.DB) (*gorm.DB, error) {
 	if v := c.Query("model"); v != "" {
 		q = q.Where("model = ?", v)
 	}
+	if v := strings.TrimSpace(c.Query("protocol")); v != "" {
+		switch v {
+		case "chat", "responses", "messages", "gemini":
+			q = q.Where("protocol = ?", v)
+		default:
+			return nil, fmt.Errorf("protocol 必须是 chat / responses / messages / gemini 之一")
+		}
+	}
 	if v := c.Query("status"); v != "" {
 		// success / error 是分组筛选（与 computeLogStats 的 2xx/3xx 成功口径一致），其余按具体状态码
 		switch v {
 		case "success":
-			q = q.Where("status_code < ?", http.StatusBadRequest)
+			q = q.Where("status_code < ? AND COALESCE(error_type, '') <> ?", http.StatusBadRequest, "upstream_stream_error")
 		case "error":
-			q = q.Where("status_code >= ?", http.StatusBadRequest)
+			q = q.Where("status_code >= ? OR error_type = ?", http.StatusBadRequest, "upstream_stream_error")
 		default:
 			code, err := parseQueryInt64(c, "status")
 			if err != nil {
@@ -151,13 +159,15 @@ type logErrorTypeRow struct {
 	Count     int64  `json:"count"`
 }
 
-// switchedSQL：「发生过切换」的唯一口径——retry_trace 超过一次尝试，或任一 attempt 带模型降级 reason
-// （预算降级可能在首次尝试前就发生，此时 trace 只有 1 条）。事实条聚合与 switched=1 筛选共用，保证下钻一致。
-const switchedSQL = "(json_array_length(COALESCE(retry_trace, '[]')) > 1 OR " +
-	"EXISTS (SELECT 1 FROM json_each(COALESCE(retry_trace, '[]')) WHERE COALESCE(json_extract(json_each.value, '$.reason'), '') <> ''))"
+// switchedSQL：「发生过切换」的唯一口径——新行优先走 attempt_count / has_fallback 标量列短路，
+// 仅对历史旧行（attempt_count=0 且 has_fallback=0）回退 json_array_length / json_each，避免高频 JSON 解析。
+const switchedSQL = "(attempt_count > 1 OR has_fallback = 1 OR (attempt_count = 0 AND (" +
+	"json_array_length(COALESCE(retry_trace, '[]')) > 1 OR " +
+	"EXISTS (SELECT 1 FROM json_each(COALESCE(retry_trace, '[]')) WHERE COALESCE(json_extract(json_each.value, '$.reason'), '') <> ''))))"
 
-// modelFallbackSQL：任一 attempt 带降级 reason 即计入模型降级次数。
-const modelFallbackSQL = "EXISTS (SELECT 1 FROM json_each(COALESCE(retry_trace, '[]')) WHERE COALESCE(json_extract(json_each.value, '$.reason'), '') <> '')"
+// modelFallbackSQL：任一 attempt 带降级 reason 即计入模型降级次数；新行直接走 has_fallback 标量列短路。
+const modelFallbackSQL = "(has_fallback = 1 OR (attempt_count = 0 AND " +
+	"EXISTS (SELECT 1 FROM json_each(COALESCE(retry_trace, '[]')) WHERE COALESCE(json_extract(json_each.value, '$.reason'), '') <> '')))"
 
 // attemptErrorTypeExpr：展开 retry_trace 每个 attempt 的 error_type；空串是成功尝试，调用方负责过滤。
 const attemptErrorTypeExpr = "json_extract(json_each.value, '$.error_type')"
@@ -179,15 +189,15 @@ func (a *API) logStatsHandler(c *gin.Context) {
 		SwitchedSuccess int64 `gorm:"column:switched_success"`
 		ModelFallbacks  int64 `gorm:"column:model_fallbacks"`
 	}
-	// 计数、成功率与均值一次聚合完成；2xx/3xx 计为成功，与筛选栏的 success 分组同口径。
+	// 计数、成功率与均值一次聚合完成；2xx/3xx 且非流中途中断计为成功，与筛选栏的 success 分组同口径。
 	if err := q.Select(`COUNT(*) AS total,
-		SUM(CASE WHEN status_code >= 200 AND status_code < 400 THEN 1 ELSE 0 END) AS success,
+		SUM(CASE WHEN status_code >= 200 AND status_code < 400 AND COALESCE(error_type, '') <> 'upstream_stream_error' THEN 1 ELSE 0 END) AS success,
 		COALESCE(SUM(prompt_tokens), 0) AS tokens_in,
 		COALESCE(SUM(completion_tokens), 0) AS tokens_out,
 		SUM(CASE WHEN total_ms > 0 THEN 1 ELSE 0 END) AS latency_n,
 		COALESCE(SUM(CASE WHEN total_ms > 0 THEN total_ms END), 0) AS latency_sum,
 		COALESCE(SUM(CASE WHEN ` + switchedSQL + ` THEN 1 ELSE 0 END), 0) AS switched,
-		COALESCE(SUM(CASE WHEN ` + switchedSQL + ` AND status_code >= 200 AND status_code < 400 THEN 1 ELSE 0 END), 0) AS switched_success,
+		COALESCE(SUM(CASE WHEN ` + switchedSQL + ` AND status_code >= 200 AND status_code < 400 AND COALESCE(error_type, '') <> 'upstream_stream_error' THEN 1 ELSE 0 END), 0) AS switched_success,
 		COALESCE(SUM(CASE WHEN ` + modelFallbackSQL + ` THEN 1 ELSE 0 END), 0) AS model_fallbacks`).Scan(&agg).Error; err != nil {
 		fail(c, http.StatusInternalServerError, "query_failed", "查询失败")
 		return
@@ -280,7 +290,7 @@ func (a *API) exportLogs(c *gin.Context) {
 	buf.Write([]byte{0xEF, 0xBB, 0xBF})
 	w := csv.NewWriter(buf)
 	_ = w.Write([]string{
-		"id", "created_at", "source", "model", "upstream_model", "original_model", "channel", "token", "status_code",
+		"id", "created_at", "source", "protocol", "bridged", "model", "upstream_model", "original_model", "channel", "token", "status_code",
 		"first_token_ms", "total_ms", "prompt_tokens", "cached_tokens", "cache_write_tokens", "completion_tokens",
 		"reasoning_tokens", "total_tokens", "retry_count",
 		"error_type", "error_message",
@@ -288,6 +298,7 @@ func (a *API) exportLogs(c *gin.Context) {
 	for _, l := range logs {
 		_ = w.Write([]string{
 			strconv.FormatInt(l.ID, 10), l.CreatedAt.UTC().Format(time.RFC3339), csvCell(l.Source),
+			csvCell(l.Protocol), strconv.FormatBool(l.Bridged),
 			csvCell(l.Model), csvCell(l.UpstreamModel), csvCell(l.OriginalModel),
 			csvCell(l.ChannelName), csvCell(l.TokenName), strconv.Itoa(l.StatusCode),
 			strconv.FormatInt(l.FirstTokenMS, 10), strconv.FormatInt(l.TotalMS, 10),

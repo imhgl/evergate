@@ -52,6 +52,13 @@ func OpenWithOptions(path string, opt Options) (*gorm.DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite %s: %w", path, err)
 	}
+	// 纯 Go SQLite（WAL）收敛为单连接串行化访问：避免多连接并发写竞争触发 SQLITE_BUSY 抖动，
+	// 单机本地网关吞吐下微秒级 SQL 串行足够快且消除写锁冲突。
+	if sqlDB, sqlErr := db.DB(); sqlErr == nil {
+		sqlDB.SetMaxOpenConns(1)
+		sqlDB.SetMaxIdleConns(1)
+		sqlDB.SetConnMaxLifetime(0)
+	}
 	return db, nil
 }
 

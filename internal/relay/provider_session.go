@@ -36,6 +36,35 @@ var commandCodeSessionSources = []string{
 	"x-session-id",
 }
 
+// providerHeaderPolicy 用声明式规则描述渠道级上游请求头（会话头与受控透传头），
+// 避免在转发热路径堆砌零散厂商分支。
+type providerHeaderPolicy struct {
+	match          func(*store.Channel) bool
+	sessionHeader  string
+	contextKey     string
+	sessionSources []string
+	normalize      func(string) string
+	exactForward   map[string]string // incoming header -> required exact value to forward
+}
+
+var providerHeaderPolicies = []providerHeaderPolicy{
+	{
+		match:          func(ch *store.Channel) bool { return ch != nil && isOpenCodeGoBaseURL(ch.BaseURL) },
+		sessionHeader:  openCodeSessionHeader,
+		contextKey:     ctxOpenCodeSession,
+		sessionSources: []string{openCodeSessionHeader, "X-Session-Id"},
+		normalize:      affinity.NormalizeSession,
+	},
+	{
+		match:          isCommandCodePreset,
+		sessionHeader:  commandCodeSessionHeader,
+		contextKey:     ctxCommandCodeSession,
+		sessionSources: commandCodeSessionSources,
+		normalize:      normalizeCommandCodeSession,
+		exactForward:   map[string]string{commandCodeZDRHeader: "1"},
+	},
+}
+
 func providerSessionForRequest(incoming http.Header, sources []string, normalize func(string) string) string {
 	for _, name := range sources {
 		if session := normalize(incoming.Get(name)); session != "" {
@@ -82,14 +111,23 @@ func commandCodeSessionForAttempt(c *gin.Context, ch *store.Channel) string {
 }
 
 func applyProviderRequestHeaders(req *http.Request, c *gin.Context, ch *store.Channel) {
-	if session := openCodeSessionForAttempt(c, ch.BaseURL); session != "" {
-		req.Header.Set(openCodeSessionHeader, session)
+	if ch == nil || c == nil || c.Request == nil {
+		return
 	}
-	if session := commandCodeSessionForAttempt(c, ch); session != "" {
-		req.Header.Set(commandCodeSessionHeader, session)
-	}
-	if isCommandCodePreset(ch) && strings.TrimSpace(c.GetHeader(commandCodeZDRHeader)) == "1" {
-		req.Header.Set(commandCodeZDRHeader, "1")
+	for _, policy := range providerHeaderPolicies {
+		if !policy.match(ch) {
+			continue
+		}
+		if policy.sessionHeader != "" {
+			if session := providerSessionForAttempt(c, true, policy.contextKey, policy.sessionSources, policy.normalize); session != "" {
+				req.Header.Set(policy.sessionHeader, session)
+			}
+		}
+		for header, want := range policy.exactForward {
+			if strings.TrimSpace(c.GetHeader(header)) == want {
+				req.Header.Set(header, want)
+			}
+		}
 	}
 }
 

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -28,94 +27,38 @@ func (r *Relay) streamResponse(c *gin.Context, resp *http.Response, key *store.C
 	if isResponsesRequest(c) {
 		return r.streamResponsesResponse(c, resp, key, cand, firstToken, cancel, trace, hit, hitLoggedModel(c), attemptStart)
 	}
-	start := attemptStart
-	appendTrace := func(errType, errMsg string) {
-		*trace = append(*trace, store.RetryAttempt{
-			ChannelID: cand.Channel.ID, ChannelName: cand.Channel.Name, KeyID: key.ID,
-			Attempt: len(*trace) + 1, ErrorType: errType, ErrorMessage: errMsg,
-			ElapsedMS: r.opt.Now().Sub(start).Milliseconds(),
-		})
-		r.metricAttempt(cand.Channel.ID, cand.UpstreamModel, errType)
-	}
-
-	br := newSSELineReader(resp.Body)
-
-	// === 可重试窗口：读取首个 chunk ===
-	var ftFired atomic.Bool
-	timer := time.AfterFunc(firstToken, func() { ftFired.Store(true); cancel() })
-	first, firstDataLine, err := readFirstSSEDataLine(br)
-	timer.Stop()
-	if err != nil {
-		if ftFired.Load() {
-			err = retry.ErrFirstTokenTimeout
-		}
-		cls := retry.Classify(retry.Result{Err: err})
-		r.reportAttemptFailure(cand, key.ID, cls, err.Error())
-		appendTrace(string(cls.Kind), err.Error())
-		return outcomeNextChannel
-	}
-
-	// 首 chunk 若是 SSE 错误事件（骑在 200 上的失败，bifrost stream_error 经验），
-	// 此时尚未写给客户端，仍在可重试窗口内，按推断状态正常分类换候选。
-	if cls, isErr := parseSSEErrorEvent(firstDataLine); isErr {
-		appendTrace(string(cls.Kind), "upstream stream error event")
-		switch cls.Kind {
-		case retry.KindRateLimited, retry.KindAuth:
-			r.reportAttemptFailure(cand, key.ID, cls, "upstream stream error event")
-			return outcomeNextKey
-		default:
-			r.reportAttemptFailure(cand, key.ID, cls, "upstream stream error event")
-			return outcomeNextChannel
-		}
-	}
-
-	// === 红线：首 chunk 即写给客户端，此后不再重试 ===
-	r.reportAttemptSuccess(cand, key.ID)
-	appendTrace("", "")
-	r.recordHit(c, hit, cand.Channel, key, cand.UpstreamModel, r.opt.Now().Sub(start))
-
-	w := newChatSSEWriter(c.Writer, hitLoggedModel(c))
-	w.header()
-	w.writeFlush(first)
-
-	stopKeepalive := w.startKeepalive()
-	defer stopKeepalive()
-
-	for {
-		line, rerr := br.readLine()
-		if len(line) > 0 {
-			w.writeFlush(line)
-			if data, ok := sseDataBytes(line); ok {
+	model := hitLoggedModel(c)
+	return r.runStreamPassthrough(c, resp, key, cand, firstToken, cancel, trace, hit, attemptStart, streamPassthroughSpec{
+		readFirst: func(br *sseLineReader) (streamFrame, error) {
+			raw, dataLine, err := readFirstSSEDataLine(br)
+			return streamFrame{raw: raw, line: dataLine}, err
+		},
+		readNext: func(br *sseLineReader) (streamFrame, error) {
+			line, err := br.readLine()
+			return streamFrame{raw: line, line: line}, err
+		},
+		classifyError: func(frame streamFrame) (retry.Classification, bool) {
+			return parseSSEErrorEvent(frame.line)
+		},
+		newWriter: func(w gin.ResponseWriter) *sseWriter {
+			return newChatSSEWriter(w, model)
+		},
+		onFrameUsage: func(frame streamFrame, hit *hitRecord) {
+			if data, ok := sseDataBytes(frame.line); ok {
 				parseUsage(data, hit)
 			}
-			// 流中途的错误事件：透传给客户端（红线：不重试），解析语义仅用于日志
-			if cls, isErr := parseSSEErrorEvent(line); isErr {
-				r.opt.Logger.Error("upstream sse error event",
-					"kind", string(cls.Kind),
-					"channel", cand.Channel.Name,
-				)
-			}
-		}
-		if rerr != nil {
-			if errors.Is(rerr, io.EOF) {
-				return outcomeDone // 正常流结束
-			}
-			// 首 token 后失败：明确 SSE 错误，不重试、不重复（验收 #4）
-			r.opt.Logger.Error("upstream stream interrupted",
-				"error", rerr.Error(),
-				"channel", cand.Channel.Name,
-			)
+		},
+		writeInterruptError: func(w *sseWriter, msg string) {
 			errPayload, _ := json.Marshal(map[string]any{
 				"error": map[string]any{
-					"message": "upstream stream interrupted: " + rerr.Error(),
+					"message": msg,
 					"type":    "server_error",
 					"code":    "upstream_stream_error",
 				},
 			})
 			w.writeFlush(append(append([]byte("data: "), errPayload...), '\n', '\n'))
-			return outcomeDone
-		}
-	}
+		},
+	})
 }
 
 // readFirstSSEDataLine buffers comments, empty lines, and event preamble until
@@ -180,25 +123,60 @@ func classifyStreamError(status int, payload string) retry.Classification {
 	return cls
 }
 
-// readAllWithFirstTokenTimeout 非流式读取：在首 token 窗口内读完整个响应体。
-func readAllWithFirstTokenTimeout(body io.Reader, ctx context.Context, cancel context.CancelFunc, firstToken time.Duration) ([]byte, error) {
-	type result struct {
+// recordStreamError 在流首帧之后记录首次出现的流中断/流内错误；不覆盖已有错误。
+func (h *hitRecord) recordStreamError(errType, errMsg string) {
+	if h == nil || h.streamErrType != "" {
+		return
+	}
+	h.streamErrType = errType
+	h.streamErrMsg = errMsg
+}
+
+// readAllWithIdleTimeout 非流式正文读取：每次 Read 空闲超过 idleTimeout 触发 first_token_timeout；
+// 只要上游持续吐出数据即重置空闲窗口，总时长由 ctx（overall_timeout）兜底。
+func readAllWithIdleTimeout(body io.Reader, ctx context.Context, cancel context.CancelFunc, idleTimeout time.Duration) ([]byte, error) {
+	var timedOut atomic.Bool
+	timer := time.AfterFunc(idleTimeout, func() {
+		timedOut.Store(true)
+		cancel()
+	})
+	defer timer.Stop()
+
+	type readResult struct {
 		data []byte
 		err  error
 	}
-	done := make(chan result, 1)
+	done := make(chan readResult, 1)
 	go func() {
-		data, err := readUpstreamBody(body)
-		done <- result{data, err}
+		r := &activityResetReader{
+			r: body,
+			onRead: func() {
+				if !timedOut.Load() {
+					timer.Reset(idleTimeout)
+				}
+			},
+		}
+		data, err := readUpstreamBody(r)
+		done <- readResult{data: data, err: err}
 	}()
-	select {
-	case res := <-done:
-		return res.data, res.err
-	case <-time.After(firstToken):
-		cancel()
-		<-done // 等待读 goroutine 因 ctx 取消退出，避免泄漏
+	res := <-done
+	if timedOut.Load() && res.err != nil {
 		return nil, retry.ErrFirstTokenTimeout
 	}
+	return res.data, res.err
+}
+
+type activityResetReader struct {
+	r      io.Reader
+	onRead func()
+}
+
+func (a *activityResetReader) Read(p []byte) (int, error) {
+	n, err := a.r.Read(p)
+	if n > 0 && a.onRead != nil {
+		a.onRead()
+	}
+	return n, err
 }
 
 // sseWriter 客户端 SSE 写入器：主循环与 keepalive 心跳并发写，需加锁。

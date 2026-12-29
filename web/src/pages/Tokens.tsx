@@ -2,7 +2,7 @@ import { useId, useState } from 'react'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { Controller, useForm } from 'react-hook-form'
 import { z } from 'zod'
-import { KeyRound, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { BookOpen, KeyRound, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { useCreateToken, useDeleteToken, useModelCatalog, useTokens, useUpdateToken, type TokenGovernanceInput } from '../api/hooks'
 import type { Token } from '../api/types'
 import {
@@ -20,42 +20,26 @@ import {
   Input,
   LoadError,
   PageHeader,
-  Select,
   SettingRow,
   SkeletonRows,
   StatusBadge,
   Switch,
   Textarea,
 } from '../components/ui'
-import { TimeText } from '../components/ui-ext'
-import { DataTable, type DataTableColumn, DatePicker } from '../components/ui-ext'
+import { DataTable, type DataTableColumn, DatePicker, Drawer, TimeText } from '../components/ui-ext'
 import { NumberFormField } from '../components/ui-forms'
 import { notify } from '../components/Toaster'
 import ModelPicker from '../components/ModelPicker'
-import { TokenVerify } from '../components/TokenVerify'
+import { ClientSetupGuide } from '../components/ClientSetupGuide'
 import { fmtInt, tokenStatusLabel, tokenStatusTone } from '../lib/format'
 import { applyModelSelection } from '../lib/modelSelection'
-import {
-  CLIENT_PRESETS,
-  DEFAULT_CLIENT_PRESET,
-  clientConfigSnippet,
-  modelListSnippets,
-  verifyProtocolOf,
-  type ClientPreset,
-} from '../lib/clipboard'
-import { currentBasePath } from '../lib/runtime'
 import { usePageTitle } from '../lib/usePageTitle'
 import { t, tf } from '../lib/i18n'
 import { errorMessage } from '../lib/errors'
 import { useUnsavedGuard } from '../lib/useUnsavedGuard'
 
-/** 创建成功：明文 key 仅此一次；按客户端给出可直接粘贴的完整配置，并可用这把令牌真实打一次下游入口验证。 */
+/** 创建成功：明文 key 仅此一次；复用 ClientSetupGuide 按客户端给出配置片段并可真实验证。 */
 function TokenCreatedDialog({ apiKey, onClose }: { apiKey: string; onClose: () => void }) {
-  const [client, setClient] = useState<ClientPreset>(DEFAULT_CLIENT_PRESET)
-  const baseURL = `${window.location.origin}${currentBasePath() || ''}/v1`
-  const snippet = clientConfigSnippet(client, apiKey, baseURL)
-  const modelsSnippet = modelListSnippets(baseURL)
-
   return (
     <Dialog open onClose={onClose} title={t('tokens.created.title')}>
       <div className="space-y-[var(--eg-control-gap)]">
@@ -67,38 +51,7 @@ function TokenCreatedDialog({ apiKey, onClose }: { apiKey: string; onClose: () =
             <CopyButton value={apiKey} />
           </div>
         </div>
-        <div>
-          <div className="mb-1.5 flex items-center justify-between text-xs font-medium text-foreground-soft">
-            <span>{t('tokens.created.snippet')}</span>
-          </div>
-          <Select
-            className="mb-2"
-            aria-label={t('tokens.created.client')}
-            value={client}
-            onValueChange={(next) => setClient(next as ClientPreset)}
-            options={CLIENT_PRESETS.map((preset) => ({ value: preset.id, label: t(preset.labelKey) }))}
-          />
-          <div className="relative rounded-lg border border-line bg-surface-soft p-3 pr-12">
-            <pre className="whitespace-pre-wrap break-all font-mono text-[11px] leading-5 text-foreground-soft">{snippet}</pre>
-            <div className="absolute right-2 top-2">
-              <CopyButton value={snippet} />
-            </div>
-          </div>
-          <p className="mt-1 text-xs text-muted-foreground">{t('tokens.created.clientHint')}</p>
-        </div>
-        <TokenVerify apiKey={apiKey} baseURL={baseURL} protocol={verifyProtocolOf(client)} />
-        <div>
-          <div className="mb-1.5 flex items-center justify-between text-xs font-medium text-foreground-soft">
-            <span>{t('tokens.created.models')}</span>
-            <span className="font-normal text-subtle">{t('tokens.created.modelsHint')}</span>
-          </div>
-          <div className="relative rounded-lg border border-line bg-surface-soft p-3 pr-12">
-            <pre className="whitespace-pre-wrap break-all font-mono text-[11px] leading-5 text-foreground-soft">{modelsSnippet}</pre>
-            <div className="absolute right-2 top-2">
-              <CopyButton value={modelsSnippet} />
-            </div>
-          </div>
-        </div>
+        <ClientSetupGuide fixedApiKey={apiKey} />
         <p className="text-xs text-muted-foreground">{t('tokens.created.hint')}</p>
         <Button className="w-full" onClick={onClose}>
           {t('tokens.created.close')}
@@ -115,6 +68,7 @@ export default function Tokens() {
   const [deleteTarget, setDeleteTarget] = useState<Token | null>(null)
   const update = useUpdateToken()
   const [editing, setEditing] = useState<Token | 'new' | null>(null)
+  const [guideOpen, setGuideOpen] = useState(false)
   const columns: DataTableColumn<Token>[] = [
     { id: 'name', header: t('table.name'), cell: (tok) => <span className="font-medium">{tok.name}</span>, sortKey: (tok) => tok.name },
     {
@@ -229,9 +183,14 @@ export default function Tokens() {
         title={t('page.tokens.title')}
         description={t('page.tokens.desc')}
         actions={
-          <Button onClick={() => setEditing('new')}>
-            <Plus size={15} /> {t('page.tokens.create')}
-          </Button>
+          <>
+            <Button variant="outline" onClick={() => setGuideOpen(true)}>
+              <BookOpen size={14} /> {t('tokens.guide.button')}
+            </Button>
+            <Button onClick={() => setEditing('new')}>
+              <Plus size={15} /> {t('page.tokens.create')}
+            </Button>
+          </>
         }
       />
       <Card>
@@ -255,6 +214,12 @@ export default function Tokens() {
         </ContentSwap>
       </Card>
       {editing && <TokenDialog token={editing === 'new' ? null : editing} onClose={() => setEditing(null)} />}
+      <Drawer open={guideOpen} onClose={() => setGuideOpen(false)} title={t('tokens.guide.title')} wide>
+        <div className="space-y-[var(--eg-control-gap)]">
+          <p className="text-xs text-muted-foreground">{t('tokens.guide.desc')}</p>
+          <ClientSetupGuide />
+        </div>
+      </Drawer>
       <ConfirmDialog
         open={deleteTarget != null}
         title={t('tokens.delete.title')}

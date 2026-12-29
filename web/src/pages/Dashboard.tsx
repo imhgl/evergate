@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import NumberFlow, { type Format } from '@number-flow/react'
 import { Link } from 'react-router-dom'
 import { Activity, AlertTriangle, ArrowRight, Coins, Download, KeyRound, Plug, TowerControl, Waypoints, Zap } from 'lucide-react'
@@ -21,16 +21,31 @@ import { currentBasePath } from '../lib/runtime'
 import { usePageTitle } from '../lib/usePageTitle'
 import { t, tf } from '../lib/i18n'
 
+function localTodayStartISO(): string {
+  const d = new Date()
+  d.setHours(0, 0, 0, 0)
+  return d.toISOString()
+}
+
 export default function Dashboard() {
   usePageTitle(t('page.dashboard.title'))
   const channels = useChannels()
   const tokens = useTokens()
   const update = useUpdateStatus()
   const [updateOpen, setUpdateOpen] = useState(false)
-  const todayStart = useMemo(() => {
-    const d = new Date()
-    d.setHours(0, 0, 0, 0)
-    return d.toISOString()
+  // 跨午夜自动刷新「今天」起点，避免托盘常驻页面跨天后停留在昨日口径
+  const [todayStart, setTodayStart] = useState(localTodayStartISO)
+  useEffect(() => {
+    const syncDay = () => {
+      const next = localTodayStartISO()
+      setTodayStart((prev) => (prev === next ? prev : next))
+    }
+    const timer = window.setInterval(syncDay, 60_000)
+    document.addEventListener('visibilitychange', syncDay)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', syncDay)
+    }
   }, [])
   // 成功率/延迟来自后端全量聚合，而不是最新 100 条（T75 修复口径）。
   const stats = useLogsStats({ start: todayStart })
@@ -233,7 +248,12 @@ export default function Dashboard() {
       icon: Coins,
       to: '/usage?range=today',
     },
-    { label: t('dashboard.kpi.abnormal'), flow: chs.filter((c) => c.status !== 'active').length, icon: AlertTriangle },
+    {
+      label: t('dashboard.kpi.abnormal'),
+      flow: chs.filter((c) => c.status !== 'active').length,
+      icon: AlertTriangle,
+      to: '/channels?status=abnormal',
+    },
   ]
 
   return (

@@ -26,6 +26,7 @@ import type {
   ModelPreview,
   ProxySettings,
   ProxyTestResult,
+  RoutingSimulation,
   SetupStatus,
   SystemSettings,
   SystemSettingsResponse,
@@ -166,7 +167,10 @@ export function useRestoreBackup() {
     mutationFn: (file: File) => {
       const form = new FormData()
       form.append('file', file)
-      return api<{ restart_required: boolean; safety_backup: string }>('/admin/api/backups/restore', { method: 'POST', body: form })
+      return api<{ restart_required: boolean; safety_backup: string; master_key_compatible?: boolean; checked_keys?: number }>(
+        '/admin/api/backups/restore',
+        { method: 'POST', body: form },
+      )
     },
     meta: { silentError: true },
     onSuccess: () => qc.invalidateQueries({ queryKey: ['backups'] }),
@@ -315,6 +319,14 @@ export function useTestModelAlias() {
   })
 }
 
+export function useSimulateRouting() {
+  return useMutation({
+    mutationFn: (data: { protocol: string; model: string; token_id?: number }) =>
+      api<RoutingSimulation>('/admin/api/routing/simulate', jsonBody(data)),
+    meta: { silentError: true },
+  })
+}
+
 export function useChangePassword() {
   const qc = useQueryClient()
   return useMutation({
@@ -428,6 +440,23 @@ export function usePreviewChannelModels() {
   return useMutation({
     mutationFn: (id: number) => api<ModelPreview>(`/admin/api/channels/${id}/models/preview`, { method: 'POST' }),
     // ChannelForm 在「获取上游模型」按钮下方内联展示失败
+    meta: { silentError: true },
+  })
+}
+
+export interface DraftModelPreviewInput {
+  protocol: ChannelProtocol
+  base_url: string
+  messages_path?: string
+  responses_base_url?: string
+  messages_base_url?: string
+  keys_text: string
+  model_mapping?: Record<string, string> | null
+}
+
+export function usePreviewDraftChannelModels() {
+  return useMutation({
+    mutationFn: (data: DraftModelPreviewInput) => api<ModelPreview>('/admin/api/channels/models/preview-draft', jsonBody(data)),
     meta: { silentError: true },
   })
 }
@@ -549,6 +578,7 @@ export function useDeleteToken() {
 // ---------- 日志 ----------
 export interface LogFilters {
   model?: string
+  protocol?: string
   status?: string
   channel_id?: string
   token_id?: string

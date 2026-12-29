@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { arrayMove } from '@dnd-kit/sortable'
-import { AlertTriangle, ChevronDown, ChevronRight, KeyRound, Pencil, Plug, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { AlertTriangle, ChevronDown, ChevronRight, CopyPlus, KeyRound, Pencil, Plug, Plus, RefreshCw, Search, Trash2 } from 'lucide-react'
 import {
   useBatchAddKeys,
   useChannel,
@@ -22,8 +23,10 @@ import {
   Empty,
   ErrorText,
   IconButton,
+  Input,
   LoadError,
   PageHeader,
+  SegmentedControl,
   SkeletonRows,
   StatusBadge,
   Switch,
@@ -51,10 +54,45 @@ export default function Channels() {
   const delChannel = useDeleteChannel()
   const delKey = useDeleteKey()
   const [editing, setEditing] = useState<Channel | 'new' | null>(null)
-  const [expanded, setExpanded] = useState<number | null>(null)
+  const [cloneSource, setCloneSource] = useState<Channel | null>(null)
+  const [searchParams, setSearchParams] = useSearchParams()
+  const statusFilter = searchParams.get('status') ?? ''
+  const searchText = searchParams.get('q') ?? ''
+  const focusChannelRaw = searchParams.get('channel')
+  const focusChannelId = focusChannelRaw ? Number(focusChannelRaw) : null
+  const [expanded, setExpanded] = useState<number | null>(() =>
+    focusChannelId && Number.isInteger(focusChannelId) ? focusChannelId : null,
+  )
   const [deleteTarget, setDeleteTarget] = useState<Channel | null>(null)
   const [deleteKeyTarget, setDeleteKeyTarget] = useState<{ id: number; channelId: number; label: string } | null>(null)
   const [showTestAll, setShowTestAll] = useState(false)
+
+  const updateParam = (key: string, value: string | null) => {
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev)
+        if (!value) next.delete(key)
+        else next.set(key, value)
+        return next
+      },
+      { replace: true },
+    )
+  }
+
+  // 来自日志详情 / 概览下钻带 ?channel=<id> 时自动展开对应渠道的密钥与熔断详情
+  useEffect(() => {
+    if (focusChannelId && Number.isInteger(focusChannelId)) {
+      setExpanded(focusChannelId)
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev)
+          next.delete('channel')
+          return next
+        },
+        { replace: true },
+      )
+    }
+  }, [focusChannelId, setSearchParams])
   const toggle = useToggleChannel()
   const test = useTestChannel()
   const syncCatalog = useSyncChannelCatalog()
@@ -238,6 +276,9 @@ export default function Channels() {
           >
             <RefreshCw size={13} />
           </IconButton>
+          <IconButton label={tf('channels.cloneAria', { name: c.name })} onClick={() => setCloneSource(c)}>
+            <CopyPlus size={13} />
+          </IconButton>
           <IconButton label={tf('channels.editAria', { name: c.name })} onClick={() => setEditing(c)}>
             <Pencil size={13} />
           </IconButton>
@@ -250,9 +291,20 @@ export default function Channels() {
   ]
 
   // 列表按优先级排（越小越优先），同优先级再看状态；这样拖拽手柄的位置就对应调度顺序
-  const items = [...(channels.data?.items ?? [])].sort(
+  const allItems = [...(channels.data?.items ?? [])].sort(
     (a, b) => a.priority - b.priority || statusRank(a.status) - statusRank(b.status) || a.id - b.id,
   )
+  const query = searchText.trim().toLowerCase()
+  const isFiltered = Boolean(statusFilter || query)
+  const items = allItems.filter((ch) => {
+    if (statusFilter === 'abnormal' && ch.status === 'active') return false
+    if (statusFilter === 'disabled' && ch.enabled) return false
+    if (query) {
+      const hay = `${ch.name} ${ch.base_url} ${(ch.models || []).join(' ')}`.toLowerCase()
+      if (!hay.includes(query)) return false
+    }
+    return true
+  })
   const reorder = useReorderChannels()
 
   return (
@@ -280,6 +332,37 @@ export default function Channels() {
       />
       {showTestAll && <TestAllPanel />}
 
+      {allItems.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <SegmentedControl
+            label={t('table.status')}
+            value={statusFilter}
+            onChange={(next) => updateParam('status', next || null)}
+            options={[
+              { value: '', label: `${t('channels.filter.all')} (${allItems.length})` },
+              {
+                value: 'abnormal',
+                label: `${t('channels.filter.abnormal')} (${allItems.filter((c) => c.status !== 'active').length})`,
+              },
+              {
+                value: 'disabled',
+                label: `${t('channels.filter.disabled')} (${allItems.filter((c) => !c.enabled).length})`,
+              },
+            ]}
+          />
+          <div className="relative w-full sm:w-64">
+            <Search size={14} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-subtle" aria-hidden="true" />
+            <Input
+              value={searchText}
+              onChange={(e) => updateParam('q', e.target.value || null)}
+              placeholder={t('channels.filter.searchPlaceholder')}
+              aria-label={t('channels.filter.searchPlaceholder')}
+              className="pl-8"
+            />
+          </div>
+        </div>
+      )}
+
       <Card>
         <ContentSwap loading={channels.isPending} skeleton={<SkeletonRows rows={4} className="eg-card-fluid" />}>
           {channels.isError ? (
@@ -295,6 +378,23 @@ export default function Channels() {
                 </Button>
               }
             />
+          ) : items.length === 0 ? (
+            <Empty
+              icon={<Search size={32} />}
+              title={t('channels.filter.emptyHint')}
+              action={
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    updateParam('status', null)
+                    updateParam('q', null)
+                  }}
+                >
+                  {t('channels.filter.reset')}
+                </Button>
+              }
+            />
           ) : (
             <DataTable
               columns={columns}
@@ -304,11 +404,15 @@ export default function Channels() {
               className="lg:min-w-0"
               columnVisibility={columnVisibility}
               onColumnVisibilityChange={setColumnVisibility}
-              sortable={{
-                onReorder: (from, to) => reorder.mutate(arrayMove(items, from, to).map((channel) => channel.id)),
-                label: t('channels.reorder.handleAria'),
-                hint: t('channels.reorder.hint'),
-              }}
+              sortable={
+                isFiltered
+                  ? undefined
+                  : {
+                      onReorder: (from, to) => reorder.mutate(arrayMove(items, from, to).map((channel) => channel.id)),
+                      label: t('channels.reorder.handleAria'),
+                      hint: t('channels.reorder.hint'),
+                    }
+              }
             />
           )}
         </ContentSwap>
@@ -317,7 +421,16 @@ export default function Channels() {
       {expanded != null && (
         <KeysPanel channelId={expanded} onDeleteKey={(id, label) => setDeleteKeyTarget({ id, channelId: expanded, label })} />
       )}
-      {editing && <ChannelForm channel={editing === 'new' ? null : editing} onClose={() => setEditing(null)} />}
+      {(editing || cloneSource) && (
+        <ChannelForm
+          channel={editing && editing !== 'new' ? editing : null}
+          cloneFrom={cloneSource}
+          onClose={() => {
+            setEditing(null)
+            setCloneSource(null)
+          }}
+        />
+      )}
 
       <ConfirmDialog
         open={deleteTarget != null}

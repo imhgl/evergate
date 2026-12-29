@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -74,6 +75,8 @@ type Options struct {
 	OnAlert func(event, summary string, details map[string]any)
 	// Proxy 是出站代理注册表；nil 时不走代理（测试与独立部署）。
 	Proxy *httpproxy.Registry
+	// TokenCache 是可选的下游令牌短缓存；非 nil 时配置变更与额度扣减会同步失效。
+	TokenCache *TokenCache
 }
 
 // Relay 转发器。零拷贝流式路径见 stream.go；本文件负责编排与重试。
@@ -185,6 +188,10 @@ type hitRecord struct {
 	cacheWriteTokens int64
 	reasoningTokens  int64
 	usageSeen        bool
+	// streamErrType / streamErrMsg 记录首帧之后发生的流中断或流内错误：
+	// HTTP 状态码已固定为 200，需要单独带回 finishRequest 以落库错误并清除亲和。
+	streamErrType string
+	streamErrMsg  string
 }
 
 // billableTokens 命中记录 → 可计费用量（输入侧含缓存读写），供令牌额度扣减。
@@ -463,15 +470,26 @@ func (r *Relay) finishRequest(c *gin.Context, start time.Time, hit *hitRecord, t
 	}
 	tokenID, tokenName := tokenFromContext(c)
 	total := r.opt.Now().Sub(start)
+	hasFallback := false
+	for i := range trace {
+		if trace[i].Reason != "" {
+			hasFallback = true
+			break
+		}
+	}
 	r.opt.LogWriter.Submit(&store.RequestLog{
 		TokenID: tokenID, TokenName: tokenName,
 		Source:    requestSource(c),
+		Protocol:  requestProtocolLogName(c),
+		Bridged:   isResponsesRequest(c) && !isResponsesNative(c) && hit.channelID != 0,
 		ChannelID: hit.channelID, ChannelName: hit.channelName, KeyID: hit.keyID,
 		Model: firstNonEmpty(hitLoggedModel(c), ""), UpstreamModel: hit.upstreamModel,
 		OriginalModel: originalLoggedModel(c),
 		Stream:        isStreamRequest(c),
 		StatusCode:    status, ErrorType: errType, ErrorMessage: errMsg,
 		RetryTrace:   trace,
+		AttemptCount: len(trace),
+		HasFallback:  hasFallback,
 		FirstTokenMS: hit.firstTokenMS, TotalMS: total.Milliseconds(),
 		PromptTokens: hit.promptTokens, CompletionTokens: hit.completionTokens,
 		TotalTokens: hit.totalTokens, CachedTokens: hit.cachedTokens, CacheWriteTokens: hit.cacheWriteTokens,
@@ -479,6 +497,17 @@ func (r *Relay) finishRequest(c *gin.Context, start time.Time, hit *hitRecord, t
 		IP:              c.ClientIP(), UserAgent: c.Request.UserAgent(),
 		ConfigOverride: configSummaryFromContext(c),
 	})
+}
+
+// requestProtocolLogName 返回请求日志的入口协议维度（chat / responses / messages / gemini），
+// 即使来自 playground 也保留其底层测试的真实协议，便于日志按协议筛选与排障。
+func requestProtocolLogName(c *gin.Context) string {
+	if value, ok := c.Get("evergate.protocol"); ok {
+		if protocol, _ := value.(string); protocol != "" {
+			return protocol
+		}
+	}
+	return chatProtocol
 }
 
 // recordRequestMetrics 记录入口请求数与终态错误数；错误类型限制基数。
@@ -562,7 +591,7 @@ func (r *Relay) updateAffinity(c *gin.Context, hit *hitRecord, status int, errTy
 		r.opt.Affinity.Remember(tokenID, modelName, session, hit.channelID, hit.keyID)
 		return
 	}
-	if status >= http.StatusBadRequest {
+	if status >= http.StatusBadRequest || errType != "" {
 		r.opt.Affinity.Forget(tokenID, modelName, session)
 	}
 }
@@ -618,15 +647,21 @@ func (r *Relay) settleTokenUsage(c *gin.Context, hit *hitRecord) (string, string
 		}
 		return "usage_zero", "upstream usage input+output tokens is zero; quota not charged"
 	}
+	// 原子扣减并封顶：当剩余额度不足本次实际消耗时将 used_quota 封顶到 quota，
+	// 防止剩余正数余额因单次大请求永远不扣减而导致额度绕过；并发下已封顶的令牌 RowsAffected=0。
 	result := r.opt.DB.Model(&store.Token{}).
-		Where("id = ? AND (quota = 0 OR used_quota + ? <= quota)", token.ID, charged).
-		UpdateColumn("used_quota", gorm.Expr("used_quota + ?", charged))
+		Where("id = ? AND (quota = 0 OR used_quota < quota)", token.ID).
+		UpdateColumn("used_quota", gorm.Expr(
+			"CASE WHEN quota > 0 AND used_quota + ? > quota THEN quota ELSE used_quota + ? END",
+			charged, charged,
+		))
 	if result.Error != nil {
 		return "quota_update_failed", "update token quota failed: " + result.Error.Error()
 	}
 	if result.RowsAffected == 0 {
 		return "quota_exceeded", "successful response usage exceeded remaining token quota; quota not charged"
 	}
+	r.opt.TokenCache.InvalidateID(token.ID)
 	if r.opt.OnAlert != nil && token.Quota > 0 {
 		remaining := quotaRemainingFromContext(c) - charged
 		switch {
@@ -693,6 +728,7 @@ func (r *Relay) attemptOne(c *gin.Context, cand router.Candidate, key *store.Cha
 		var err error
 		upBody, err = bodyRewriterFromContext(c).rewrite(body, cand.UpstreamModel, stream && !nativeMessages && !nativeResponses)
 		if err != nil {
+			r.opt.Pool.CancelProbe(key.ID)
 			start := r.opt.Now()
 			appendTrace(0, "internal", "重构上游请求体失败: "+err.Error(), start)
 			return outcomeNextKey
@@ -727,6 +763,7 @@ func (r *Relay) attemptOne(c *gin.Context, cand router.Candidate, key *store.Cha
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(upBody))
 	if err != nil {
+		r.opt.Pool.CancelProbe(key.ID)
 		start := r.opt.Now()
 		appendTrace(0, "internal", err.Error(), start)
 		return outcomeNextKey
@@ -760,34 +797,46 @@ func (r *Relay) attemptOne(c *gin.Context, cand router.Candidate, key *store.Cha
 
 	client := &http.Client{Transport: r.transport(connect), CheckRedirect: noRedirect}
 	start := r.opt.Now()
+	// 响应头等待同样受 first_token_timeout 约束，避免上游卡在响应头时死等 overall_timeout。
+	var headerTimedOut atomic.Bool
+	headerTimer := time.AfterFunc(firstToken, func() { headerTimedOut.Store(true); cancel() })
 	resp, err := client.Do(req)
+	headerTimer.Stop()
 	if err != nil {
 		// 网络/连接/超时类错误：瞬时故障——本请求内跳渠道（不浪费同渠道第二把 key），
 		// 只累计渠道×模型熔断，不惩罚 key。
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		if headerTimedOut.Load() {
+			err = retry.ErrFirstTokenTimeout
+		} else if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			err = errors.New("overall timeout")
 		}
-		r.reportAttemptFailure(cand, key.ID, retry.Classification{Kind: retry.KindTransient}, err.Error())
-		appendTrace(0, string(retry.KindTransient), err.Error(), start)
+		cls := retry.Classify(retry.Result{Err: err})
+		r.reportAttemptFailure(cand, key.ID, cls, err.Error())
+		appendTrace(0, string(cls.Kind), err.Error(), start)
 		return outcomeNextChannel
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusOK {
 		if stream {
+			remainingFT := firstToken - r.opt.Now().Sub(start)
+			if remainingFT <= 0 {
+				remainingFT = time.Millisecond
+			}
 			if nativeGemini {
-				return r.streamNativeGeminiResponse(c, resp, key, cand, firstToken, cancel, trace, hit, start)
+				return r.streamNativeGeminiResponse(c, resp, key, cand, remainingFT, cancel, trace, hit, start)
 			}
 			if nativeMessages {
-				return r.streamNativeMessagesResponse(c, resp, key, cand, firstToken, cancel, trace, hit, start)
+				return r.streamNativeMessagesResponse(c, resp, key, cand, remainingFT, cancel, trace, hit, start)
 			}
 			if nativeResponses {
-				return r.streamNativeResponsesResponse(c, resp, key, cand, firstToken, cancel, trace, hit, start)
+				return r.streamNativeResponsesResponse(c, resp, key, cand, remainingFT, cancel, trace, hit, start)
 			}
-			return r.streamResponse(c, resp, key, cand, firstToken, cancel, trace, hit, start)
+			return r.streamResponse(c, resp, key, cand, remainingFT, cancel, trace, hit, start)
 		}
-		// 非流式：响应到达即首 token，在窗口内读完整体
-		data, rerr := readAllWithFirstTokenTimeout(resp.Body, ctx, cancel, firstToken)
+		// 非流式：响应头已在 firstToken 内到达；后续正文读取以 firstToken 作为空闲超时（持续传输不误杀），
+		// 整体仍受 overall_timeout 约束。
+		data, rerr := readAllWithIdleTimeout(resp.Body, ctx, cancel, firstToken)
 		if rerr != nil {
 			cls := retry.Classify(retry.Result{Err: rerr})
 			r.reportAttemptFailure(cand, key.ID, cls, rerr.Error())

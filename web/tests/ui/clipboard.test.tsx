@@ -65,6 +65,7 @@ describe('clientConfigSnippet (T189)', () => {
       'openai-node',
       'codex',
       'claude-code',
+      'gemini',
       'cursor',
       'cline',
       'opencode',
@@ -77,7 +78,11 @@ describe('clientConfigSnippet (T189)', () => {
       // env 片段只有地址与令牌，模型由客户端自己指定
       if (preset.id !== 'env') expect(snippet, preset.id).toContain('<model>')
       expect(snippet, preset.id).toMatch(
-        preset.id === 'claude-code' ? /ANTHROPIC_BASE_URL="http:\/\/localhost:8787"/ : /http:\/\/localhost:8787\/v1/,
+        preset.id === 'claude-code'
+          ? /ANTHROPIC_BASE_URL="http:\/\/localhost:8787"/
+          : preset.id === 'gemini'
+            ? /GOOGLE_GEMINI_BASE_URL="http:\/\/localhost:8787"/
+            : /http:\/\/localhost:8787\/v1/,
       )
     }
   })
@@ -109,6 +114,7 @@ describe('clientConfigSnippet (T189)', () => {
       'openai-node': 'chat',
       codex: 'responses',
       'claude-code': 'anthropic',
+      gemini: 'gemini',
       cursor: 'chat',
       cline: 'chat',
       opencode: 'chat',

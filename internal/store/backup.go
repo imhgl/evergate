@@ -269,6 +269,31 @@ func ProbeBackup(path string) (string, error) {
 	return version, nil
 }
 
+// CheckBackupMasterKey 只读检查备份库里的加密上游 key 是否可被当前 masterKey 解密。
+// 无 key 行时返回 (true, 0)；有 key 行但解密失败时返回 (false, 1)，用于跨机迁移恢复前预警。
+func CheckBackupMasterKey(path, masterKey string) (compatible bool, checked int) {
+	if masterKey == "" {
+		return true, 0
+	}
+	db, err := OpenWithOptions(path, Options{})
+	if err != nil {
+		return true, 0
+	}
+	sqlDB, _ := db.DB()
+	defer func() { _ = sqlDB.Close() }()
+	if !db.Migrator().HasTable(&ChannelKey{}) {
+		return true, 0
+	}
+	var sample ChannelKey
+	if err := db.Select("key_cipher").Where("key_cipher <> ''").First(&sample).Error; err != nil {
+		return true, 0
+	}
+	if _, err := NewDecryptor(masterKey).Decrypt(sample.KeyCipher); err != nil {
+		return false, 1
+	}
+	return true, 1
+}
+
 // StageRestore 校验上传的备份文件，先把当前库备份一份（回退点），再把上传文件移到 <dbPath>.restore-pending。
 // 真正替换发生在下次启动（ApplyPendingRestore），避免在持有旧句柄时 swap 主库文件。
 func StageRestore(db *gorm.DB, dbPath, uploadedPath string) (safetyBackup string, err error) {

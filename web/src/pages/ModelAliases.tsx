@@ -17,12 +17,15 @@ import {
   Input,
   LoadError,
   PageHeader,
+  SegmentedControl,
   Select,
   SettingRow,
   StatusBadge,
 } from '../components/ui'
 import { DataTable, type DataTableColumn } from '../components/ui-ext'
 import { ChannelProtocolBadge } from '../components/ChannelProtocolBadge'
+import ModelFallbackCard from '../components/ModelFallbackCard'
+import RoutingSimulator from '../components/RoutingSimulator'
 import { notify } from '../components/Toaster'
 import { usePageTitle } from '../lib/usePageTitle'
 import { t, tf } from '../lib/i18n'
@@ -33,6 +36,7 @@ import { useUnsavedGuard } from '../lib/useUnsavedGuard'
 /** 模型别名页（T158）：左栏别名列表，右栏选中别名的绑定表格与逐绑定连通性测试。 */
 export default function ModelAliases() {
   usePageTitle(t('page.aliases.title'))
+  const [tab, setTab] = useState<'aliases' | 'fallbacks' | 'simulate'>('aliases')
   const aliases = useModelAliases()
   const del = useDeleteModelAlias()
   const [selected, setSelected] = useState<string | null>(null)
@@ -64,46 +68,71 @@ export default function ModelAliases() {
         title={t('page.aliases.title')}
         description={t('page.aliases.desc')}
         actions={
-          <Button size="sm" onClick={() => setEditing('new')}>
-            <Plus size={14} /> {t('aliases.add')}
-          </Button>
+          tab === 'aliases' ? (
+            <Button size="sm" onClick={() => setEditing('new')}>
+              <Plus size={14} /> {t('aliases.add')}
+            </Button>
+          ) : undefined
         }
       />
-      <Alert tone="neutral">{t('aliases.protocolHint')}</Alert>
-      {aliases.isPending ? (
-        <Card className="flex justify-center">
-          <span className="text-xs text-subtle">{t('common.loading')}</span>
-        </Card>
-      ) : aliases.isError ? (
-        <LoadError error={aliases.error} onRetry={() => aliases.refetch()} />
-      ) : items.length === 0 ? (
-        <Card>
-          <Empty icon={<GitMerge size={20} />} title={t('aliases.emptyTitle')} hint={t('aliases.emptyHint')} />
-        </Card>
+      <SegmentedControl
+        label={t('page.aliases.title')}
+        value={tab}
+        onChange={setTab}
+        options={[
+          { value: 'aliases', label: t('routing.tab.aliases') },
+          { value: 'fallbacks', label: t('routing.tab.fallbacks') },
+          { value: 'simulate', label: t('routing.tab.simulate') },
+        ]}
+      />
+      {tab === 'fallbacks' ? (
+        <ModelFallbackCard />
+      ) : tab === 'simulate' ? (
+        <RoutingSimulator />
       ) : (
-        <div className="eg-grid eg-grid-auto-wide">
-          <Card flush className="overflow-hidden">
-            <ul className="max-h-[32rem] overflow-auto">
-              {items.map((alias) => (
-                <li key={alias.id}>
-                  <button
-                    type="button"
-                    onClick={() => setSelected(alias.name)}
-                    className={`flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm hover:bg-surface-soft ${
-                      current?.id === alias.id ? 'bg-surface-soft font-medium' : ''
-                    }`}
-                  >
-                    <span className="truncate font-mono text-xs">{alias.name}</span>
-                    {!alias.enabled && <StatusBadge tone="neutral">{t('aliases.disabled')}</StatusBadge>}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </Card>
-          {current && (
-            <AliasDetail key={current.id} alias={current} onEdit={() => setEditing(current)} onDelete={() => setDeleteTarget(current)} />
+        <>
+          <Alert tone="neutral">{t('aliases.protocolHint')}</Alert>
+          {aliases.isPending ? (
+            <Card className="flex justify-center">
+              <span className="text-xs text-subtle">{t('common.loading')}</span>
+            </Card>
+          ) : aliases.isError ? (
+            <LoadError error={aliases.error} onRetry={() => aliases.refetch()} />
+          ) : items.length === 0 ? (
+            <Card>
+              <Empty icon={<GitMerge size={20} />} title={t('aliases.emptyTitle')} hint={t('aliases.emptyHint')} />
+            </Card>
+          ) : (
+            <div className="eg-grid eg-grid-auto-wide">
+              <Card flush className="overflow-hidden">
+                <ul className="max-h-[32rem] overflow-auto">
+                  {items.map((alias) => (
+                    <li key={alias.id}>
+                      <button
+                        type="button"
+                        onClick={() => setSelected(alias.name)}
+                        className={`flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm hover:bg-surface-soft ${
+                          current?.id === alias.id ? 'bg-surface-soft font-medium' : ''
+                        }`}
+                      >
+                        <span className="truncate font-mono text-xs">{alias.name}</span>
+                        {!alias.enabled && <StatusBadge tone="neutral">{t('aliases.disabled')}</StatusBadge>}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </Card>
+              {current && (
+                <AliasDetail
+                  key={current.id}
+                  alias={current}
+                  onEdit={() => setEditing(current)}
+                  onDelete={() => setDeleteTarget(current)}
+                />
+              )}
+            </div>
           )}
-        </div>
+        </>
       )}
       {editing && <AliasDialog alias={editing === 'new' ? null : editing} onClose={() => setEditing(null)} />}
       <ConfirmDialog

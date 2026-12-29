@@ -11,8 +11,12 @@ import (
 	"evergate/internal/store"
 )
 
-// StartAggregator 启动 UTC 小时聚合任务。启动时清空派生表并按小时重建全部现存请求日志
-// （也是旧日级数据迁移：总量来自 request_logs，不会变），运行中每分钟重建当前/上一小时；
+// schemaMetaKeyHourlyMigrated 标记 usage_daily 已完成从旧版 UTC 日级到 UTC 小时级的一次性迁移。
+// 存在该标记后重启不再清空整张 usage_daily，避免超过 LogRetentionDays 的历史聚合数据丢失。
+const schemaMetaKeyHourlyMigrated = "usage_hourly_migrated_v1"
+
+// StartAggregator 启动 UTC 小时聚合任务。首次升级尚未标记迁移时清空派生表并按小时重建全部现存请求日志，
+// 后续重启仅增量重算最近两小时窗口（保留超过日志保留期的历史统计），运行中每分钟重建当前/上一小时；
 // stop 会等待 goroutine 并再重建一次当前小时。展示层按本地日分桶，见 BuildReport。
 func StartAggregator(db *gorm.DB, logger *slog.Logger, interval time.Duration) (stop func()) {
 	if db == nil {
@@ -30,7 +34,7 @@ func StartAggregator(db *gorm.DB, logger *slog.Logger, interval time.Duration) (
 	go func() {
 		defer close(done)
 		ctx := context.Background()
-		if err := RecomputeAll(ctx, db, logger); err != nil {
+		if err := startupAggregate(ctx, db, logger); err != nil {
 			logger.Error("usage aggregate startup rebuild failed", slog.Any("error", err))
 		}
 		ticker := time.NewTicker(interval)
@@ -55,6 +59,26 @@ func StartAggregator(db *gorm.DB, logger *slog.Logger, interval time.Duration) (
 			<-done
 		})
 	}
+}
+
+func startupAggregate(ctx context.Context, db *gorm.DB, logger *slog.Logger) error {
+	migrated, err := store.GetSchemaMeta(db, schemaMetaKeyHourlyMigrated)
+	if err != nil {
+		logger.Warn("read usage hourly migration marker failed; falling back to recent recompute", slog.Any("error", err))
+		recomputeRecent(ctx, db, logger)
+		return nil
+	}
+	if migrated != "1" {
+		if err := RecomputeAll(ctx, db, logger); err != nil {
+			return err
+		}
+		if err := store.SetSchemaMeta(db, schemaMetaKeyHourlyMigrated, "1"); err != nil {
+			logger.Warn("persist usage hourly migration marker failed", slog.Any("error", err))
+		}
+		return nil
+	}
+	recomputeRecent(ctx, db, logger)
+	return nil
 }
 
 func recomputeRecent(ctx context.Context, db *gorm.DB, logger *slog.Logger) {
@@ -115,12 +139,12 @@ func RecomputeHour(ctx context.Context, db *gorm.DB, hour time.Time) error {
 		Select(`
 			channel_id, model, token_id,
 			COUNT(*) AS requests,
-			COALESCE(SUM(CASE WHEN status_code >= 200 AND status_code < 400 THEN 1 ELSE 0 END), 0) AS success,
+			COALESCE(SUM(CASE WHEN status_code >= 200 AND status_code < 400 AND COALESCE(error_type, '') <> 'upstream_stream_error' THEN 1 ELSE 0 END), 0) AS success,
 			COALESCE(SUM(prompt_tokens), 0) AS tokens_in,
 			COALESCE(SUM(completion_tokens), 0) AS tokens_out,
 			COALESCE(SUM(cached_tokens), 0) AS cache_read_tokens,
 			COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
-			COALESCE(SUM(CASE WHEN status_code >= 200 AND status_code < 400 AND prompt_tokens + completion_tokens = 0 THEN 1 ELSE 0 END), 0) AS no_usage_requests
+			COALESCE(SUM(CASE WHEN status_code >= 200 AND status_code < 400 AND COALESCE(error_type, '') <> 'upstream_stream_error' AND prompt_tokens + completion_tokens = 0 THEN 1 ELSE 0 END), 0) AS no_usage_requests
 		`).
 		Where("created_at >= ? AND created_at < ?", hour, next).
 		Group("channel_id, model, token_id").

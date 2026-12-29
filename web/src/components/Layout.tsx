@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import {
   Sidebar,
@@ -15,8 +15,9 @@ import {
   SidebarRail,
   SidebarTrigger,
 } from './ui/sidebar'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from './ui/dropdown-menu'
 import {
-  ExternalLink,
+  Download,
   GitMerge,
   LayoutDashboard,
   Waypoints,
@@ -41,10 +42,12 @@ import { Spinner } from './ui/spinner'
 import { ErrorBoundary } from './ErrorBoundary'
 import { withBasePath } from '../lib/runtime'
 import { loginUrl } from '../lib/session'
-import { getTheme, nextTheme, resolvedTheme, setTheme, type Theme } from '../lib/theme'
+import { getTheme, resolvedTheme, setTheme, type Theme } from '../lib/theme'
 import { getLocale, setLocale, t, tf, useLocale, type MessageKey } from '../lib/i18n'
 import { errorMessage } from '../lib/errors'
 import { UnsavedChangesProvider } from '../lib/useUnsavedGuard'
+
+const UpdateDialog = lazy(() => import('./UpdateDialog').then((m) => ({ default: m.UpdateDialog })))
 
 const nav: { to: string; label: MessageKey; end?: boolean; icon: typeof LayoutDashboard }[] = [
   { to: '/', label: 'nav.dashboard', icon: LayoutDashboard, end: true },
@@ -76,6 +79,7 @@ export default function Layout() {
   const navigate = useNavigate()
   const location = useLocation()
   const [theme, setThemeState] = useState<Theme>(() => getTheme())
+  const [updateOpen, setUpdateOpen] = useState(false)
   const mainRef = useRef<HTMLElement>(null)
   const [defaultOpen] = useState(initialSidebarOpen)
   // 订阅语言：setLocale 后本组件与所有调用 useLocale 的页面一起重渲染
@@ -116,7 +120,7 @@ export default function Layout() {
     'h-9 gap-2.5 px-3 text-sm text-muted-foreground hover:bg-surface-soft hover:text-foreground-soft data-active:bg-brand-subtle data-active:text-brand-text [&_svg]:size-4'
   // 图标态下文字一律隐藏，由 SidebarMenuButton 的 tooltip 代替
   const labelClass = 'group-data-[collapsible=icon]:hidden'
-  const themeLabel = tf('theme.next', { current: t(themeLabelKey[theme]), next: t(themeLabelKey[nextTheme(theme)]) })
+  const themeLabel = `${t('nav.theme')}: ${t(themeLabelKey[theme])}`
 
   return (
     <SidebarProvider defaultOpen={defaultOpen} className="eg-shell h-full">
@@ -157,14 +161,14 @@ export default function Layout() {
               <span className="truncate">{me.data?.username}</span>
             </div>
             {update.data?.update_available && (
-              <a
-                href={update.data.release_url}
-                target="_blank"
-                rel="noreferrer"
+              <button
+                type="button"
+                onClick={() => setUpdateOpen(true)}
                 className="flex items-center gap-1 font-medium text-brand-text hover:underline"
               >
-                {tf('update.get', { version: String(update.data.latest_version) })} <ExternalLink size={11} aria-hidden="true" />
-              </a>
+                <Download size={11} aria-hidden="true" />
+                {tf('update.get', { version: String(update.data.latest_version) })}
+              </button>
             )}
           </div>
           <SidebarMenu className="group-data-[collapsible=icon]:items-center">
@@ -181,17 +185,29 @@ export default function Layout() {
               </SidebarMenuButton>
             </SidebarMenuItem>
             <SidebarMenuItem>
-              {/* 单击直接循环 浅色 → 深色 → 跟随系统，不弹菜单 */}
-              <SidebarMenuButton
-                tooltip={themeLabel}
-                aria-label={themeLabel}
-                onClick={() => setThemeState(setTheme(nextTheme(theme)))}
-                className={menuItemClass}
-              >
-                <ThemeIcon aria-hidden="true" />
-                <span>{t('nav.theme')}</span>
-                <span className={`ml-auto text-subtle ${labelClass}`}>{t(themeLabelKey[theme])}</span>
-              </SidebarMenuButton>
+              {/* 主题三态使用 DropdownMenu 直接选择（与设计约束一致） */}
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <SidebarMenuButton tooltip={themeLabel} aria-label={themeLabel} className={menuItemClass}>
+                    <ThemeIcon aria-hidden="true" />
+                    <span>{t('nav.theme')}</span>
+                    <span className={`ml-auto text-subtle ${labelClass}`}>{t(themeLabelKey[theme])}</span>
+                  </SidebarMenuButton>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent side="top" align="start" className="min-w-36">
+                  <DropdownMenuRadioGroup value={theme} onValueChange={(next) => setThemeState(setTheme(next as Theme))}>
+                    <DropdownMenuRadioItem value="light">
+                      <Sun size={14} aria-hidden="true" /> {t('theme.light')}
+                    </DropdownMenuRadioItem>
+                    <DropdownMenuRadioItem value="dark">
+                      <Moon size={14} aria-hidden="true" /> {t('theme.dark')}
+                    </DropdownMenuRadioItem>
+                    <DropdownMenuRadioItem value="system">
+                      <Monitor size={14} aria-hidden="true" /> {t('theme.system')}
+                    </DropdownMenuRadioItem>
+                  </DropdownMenuRadioGroup>
+                </DropdownMenuContent>
+              </DropdownMenu>
             </SidebarMenuItem>
             <SidebarMenuItem>
               <SidebarMenuButton
@@ -241,6 +257,11 @@ export default function Layout() {
           </ErrorBoundary>
         </div>
       </SidebarInset>
+      {updateOpen && update.data && (
+        <Suspense fallback={null}>
+          <UpdateDialog open={updateOpen} onClose={() => setUpdateOpen(false)} status={update.data} />
+        </Suspense>
+      )}
     </SidebarProvider>
   )
 }

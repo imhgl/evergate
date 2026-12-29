@@ -1,5 +1,6 @@
 import { type ReactNode, useState } from 'react'
-import { ArrowRight, ChevronDown, ChevronUp, Copy, Filter } from 'lucide-react'
+import { useNavigate } from 'react-router-dom'
+import { ArrowRight, ChevronDown, ChevronUp, Copy, ExternalLink, Filter } from 'lucide-react'
 import { Alert, Badge, Button, CopyButton, Disclosure, StatusBadge } from '../components/ui'
 import { Drawer, TimeText } from '../components/ui-ext'
 import { notify } from '../components/Toaster'
@@ -31,9 +32,11 @@ export function LogDrawer({
 
 // 日志详情：摘要带先回答「成败 / 模型 / 渠道 / 耗时 / 成本」；下方分组只放摘要带没有的信息，同一事实不出现第二次。
 function LogDetail({ log, onFilter }: { log: RequestLog; onFilter: (patch: DetailFilter) => void }) {
-  const ok = log.status_code >= 200 && log.status_code < 400
+  const navigate = useNavigate()
+  const streamInterrupted = log.error_type === 'upstream_stream_error'
+  const ok = log.status_code >= 200 && log.status_code < 400 && !streamInterrupted
   const failed = !ok
-  const tone = httpStatusTone(log.status_code)
+  const tone = streamInterrupted ? 'danger' : httpStatusTone(log.status_code)
   const last = lastAttempt(log.retry_trace)
   const channelID = log.channel_id || last?.channel_id
   const keyID = log.key_id || last?.key_id
@@ -109,6 +112,12 @@ function LogDetail({ log, onFilter }: { log: RequestLog; onFilter: (patch: Detai
           <StatusBadge tone={tone}>
             {log.status_code} {ok ? t('logs.detail.success') : t('logs.detail.failed')}
           </StatusBadge>
+          {log.protocol && (
+            <Badge tone={log.bridged ? 'warning' : 'info'} compact>
+              {protocolLabel(log.protocol)}
+              {log.protocol === 'responses' ? ` · ${log.bridged ? t('logs.protocol.bridged') : t('logs.protocol.native')}` : ''}
+            </Badge>
+          )}
           {log.stream && (
             <Badge tone="neutral" compact>
               {t('log.field.stream')}
@@ -172,9 +181,14 @@ function LogDetail({ log, onFilter }: { log: RequestLog; onFilter: (patch: Detai
             <Copy size={12} /> {t('logs.detail.copyDiagnostics')}
           </Button>
           {channelID ? (
-            <Button size="sm" variant="outline" className="bg-surface" onClick={() => onFilter({ channel_id: String(channelID) })}>
-              <Filter size={12} /> {t('logs.detail.filterChannel')}
-            </Button>
+            <>
+              <Button size="sm" variant="outline" className="bg-surface" onClick={() => onFilter({ channel_id: String(channelID) })}>
+                <Filter size={12} /> {t('logs.detail.filterChannel')}
+              </Button>
+              <Button size="sm" variant="outline" className="bg-surface" onClick={() => navigate(`/channels?channel=${channelID}`)}>
+                <ExternalLink size={12} /> {t('logs.detail.openChannel')}
+              </Button>
+            </>
           ) : null}
           {log.token_id ? (
             <Button size="sm" variant="outline" className="bg-surface" onClick={() => onFilter({ token_id: String(log.token_id) })}>
@@ -288,6 +302,19 @@ function diagnosticsText(
     lines.push(`  ${head}${reason}`)
   }
   return lines.join('\n')
+}
+
+function protocolLabel(protocol: string): string {
+  switch (protocol) {
+    case 'responses':
+      return t('logs.protocol.responses')
+    case 'messages':
+      return t('logs.protocol.messages')
+    case 'gemini':
+      return t('logs.protocol.gemini')
+    default:
+      return t('logs.protocol.chat')
+  }
 }
 
 /** 模型映射链：原始模型（仅降级时存在）→ 对外模型 → 上游模型；相邻重名合并。 */
