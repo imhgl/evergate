@@ -12,7 +12,7 @@
 
 ## 里程碑
 
-当前产品版本为 v0.19.2。P0–P19 的里程碑结论和逐任务证据保留在 [历史里程碑](./docs/archive/milestones.md)；它不再作为默认上下文。
+当前产品版本为 v0.20.0。P0–P19 的里程碑结论和逐任务证据保留在 [历史里程碑](./docs/archive/milestones.md)；它不再作为默认上下文。
 
 进度行格式固定为 `YYYY-MM-DD 计划|执行|验证|交付 结果`；已有进度行不重写，新证据只追加。
 
@@ -20,21 +20,7 @@
 
 ### 执行中
 
-#### T228: 发布 v0.20.0
-
-- 目标：合并 T223 与 T224–T227 到 `main`，按 0.x 新增功能规则以 MINOR 发布正式版 `v0.20.0`（GitHub Latest + npm 五包 `latest`）
-- 验收标准：
-  - [ ] `CHANGELOG.md` 新增精确 `## v0.20.0` 段，`openapi.yaml` 同步 0.20.0，`RISK.md` 复查日期已更新
-  - [ ] 本地门禁（`release-gate`、脚本测试、`check-project-docs`、`check-gofmt`、`go vet`、`actionlint`、跨平台编译）全绿
-  - [ ] `main` CI 全绿，annotated tag `v0.20.0` 指向 `main`，Release workflow 全绿且不等待 macOS runner
-  - [ ] GitHub Release 只含 `evergate_0.20.0_windows_x64.exe`、`evergate_0.20.0_linux_x64.tar.gz` 与 `checksums.txt`，下载重算 SHA-256 一致
-  - [ ] npm 五包版本与 `latest` 均为 `0.20.0`，`@heguoliang/evergate-updates` tarball integrity 一致且不含 macOS 系统文件
-  - [ ] Action URL、资产大小与 SHA-256、npm dist-tags 回写任务卡并归档
-- 边界：不移动既有 tag；不停止/重启/覆盖本机 `8787` 生产实例；不发布 macOS 系统包
-- 阻塞项：无；类型：发布；重启条件：不适用；复查日期：2026-12-29
-- 状态：in-progress
-- 进度：
-  - 2026-12-29 计划 按用户确认执行 MINOR 发版 `v0.20.0`，合并特性分支到 `main` 后走完整门禁与 tag 发布
+> 当前无进行中任务。
 
 ### 待执行（自上而下即执行顺序）
 
@@ -56,6 +42,7 @@
 - [T225 流式骨架收口、SQLite 性能与安全边界加固关闭卡](./docs/archive/T225.md)
 - [T226 渠道冷启动提效与多协议配置体验升级关闭卡](./docs/archive/T226.md)
 - [T227 模型路由聚合、客户端接入向导与运维排障闭环关闭卡](./docs/archive/T227.md)
+- [T228 发布 v0.20.0 关闭卡](./docs/archive/T228.md)
 
 ## 复核入口
 
